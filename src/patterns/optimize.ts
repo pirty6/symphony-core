@@ -183,6 +183,12 @@ export const optimize: Pattern = {
       },
       { name: 'benchRuns', type: 'number', initial: 5, min: 3, description: 'Measured runs' },
       {
+        name: 'benchCodespace',
+        type: 'string',
+        description:
+          "A GitHub codespace to play the benchmark on, away from this machine's load (empty: here). Your code is copied to it",
+      },
+      {
         name: 'benchTimeoutMs',
         type: 'number',
         initial: 120_000,
@@ -421,6 +427,7 @@ export const optimize: Pattern = {
         metric: 'metric',
         runs: 'benchRuns',
         timeoutMs: 'benchTimeoutMs',
+        codespace: 'benchCodespace',
       },
       output: {
         passed: 'benchPassed',
@@ -481,6 +488,7 @@ export const optimize: Pattern = {
         'benchValues',
         'benchSpread',
         'benchFiles',
+        'benchOutput',
         'targetValue',
       ],
     },
@@ -662,6 +670,7 @@ export const optimize: Pattern = {
         metric: 'metric',
         runs: 'benchRuns',
         timeoutMs: 'benchTimeoutMs',
+        codespace: 'benchCodespace',
       },
       output: {
         passed: 'benchPassed',

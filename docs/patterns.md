@@ -533,8 +533,16 @@ are still the oracle for behaviour.
    frame time for a frame-rate drop, p95 latency for slow requests, throughput for a batch
    job, peak memory for memory pressure. It prefers a number that falls in proportion to the
    work removed (ms rather than fps). Wall-clock time of the whole command is chosen only when
-   that duration is the problem. A metric you give is kept. If the runs differ
-   by more than `maxSpread`, the benchmark is sent back to control its environment (bounded).
+   that duration is the problem. A metric you give is kept. It also works out whether the code
+   is built at all (compiled, bundled, or run from source) and benchmarks the configuration that
+   ships, with optimizations on, never a debug build. A debug build runs slower, and slower in
+   different places. The choice is recorded in `build`, and a build you give is kept. If the
+   middle half of the runs differ by more than `maxSpread`, the benchmark is sent back to control
+   its environment (bounded). One outlier does not count against it, just as it does not move
+   the median; the full range stays in the record. On a busy machine, name a GitHub codespace in
+   `benchCodespace`. Only you can set it, because it sends your code to that codespace. The
+   workspace is then copied there before each measurement and every run is timed on the
+   codespace.
    **👤 Approve** the benchmark and its metric. Its files are then locked: an edit that touches them is not measured.
 3. **Detect, top-down.** An executor profiles the benchmark (scripts in the run's scratch
    folder only). An assessor then names the biggest sink and its level:
@@ -613,7 +621,7 @@ flowchart TD
 | Phase | What it does | Steps |
 | --- | --- | --- |
 | Green baseline | Tests must pass before anything changes | Run tests first → Green? |
-| Benchmark | Repeatable, quick, representative, responsive: measured by the engine | Note the given metric → Set up the benchmark → Measure the baseline → Consistent? → Not usable → Try another? → Lock the benchmark → Approve benchmark → Start round 1 → Snapshot workspace |
+| Benchmark | Repeatable, quick, representative, responsive: measured by the engine | Note what was given → Set up the benchmark → Measure the baseline → Consistent? → Not usable → Try another? → Lock the benchmark → Approve benchmark → Start round 1 → Snapshot workspace |
 | Detect | Where the time goes, top-down: system, algorithmic, micro | Gather data → Detect the sink → Big enough? → Gains to keep? |
 | Plan the solution | At the level the problem was found, with its trade-offs | Plan the solution → Approve plan |
 | Edit and verify | Edit; the engine diffs and runs the tests; failures are triaged | Edit → Capture diff → Anything new? → No progress → Run tests → Lint? → No lint run → Run lint → Count attempt → Tests pass? → Attempts left? → Triage failure → Environment? → Run the tests again? → Run again → The reviewed patch? → Back to the reviewed patch → Diagnosis wrong? → Diagnose again? → Back to diagnosis |
