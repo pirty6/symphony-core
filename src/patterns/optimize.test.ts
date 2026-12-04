@@ -94,6 +94,25 @@ describe('optimize', () => {
     expect(ran('measureBaseline')).toBe(0);
   });
 
+  it('refuses a benchmark that does not say how the code is built', () => {
+    const { ran, end } = play({
+      agents: {
+        designBench: () => ({
+          updates: { ...designed, build: '' },
+          verdict: { outcome: 'applied', confidence: 0.9, shouldTerminate: false, reason: 'x' },
+        }),
+      },
+    });
+    expect(end).toBe('designBench');
+    expect(ran('measureBaseline')).toBe(0);
+  });
+
+  it('keeps the build you gave: the benchmark step cannot swap it', () => {
+    const { ran, end } = play({}, { build: 'make CFLAGS=-O3' });
+    expect(end).toBe('designBench');
+    expect(ran('measureBaseline')).toBe(0);
+  });
+
   it('refuses a micro detection that skipped the system and algorithmic levels', () => {
     const { ran, end } = play({
       agents: {

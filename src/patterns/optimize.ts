@@ -27,6 +27,13 @@ const TARGET_MET =
 const CHOOSE_METRIC =
   'If `givenMetric` is set, measure exactly that and name it. Otherwise choose the metric that best measures `target`: the cost the person actually feels in that situation (frame time for a frame-rate drop, p95 or p99 latency for slow requests, items per second for a batch job, peak memory for memory pressure, time to first screen for a slow start). Prefer a worst-case statistic (p95, p99, max) when spikes are the problem and the median when steady cost is, and a quantity that falls in proportion to the work removed (frame time in ms rather than fps). Wall-clock time of the whole command (leave `metric` empty: the engine times it) is right only when that duration is the problem (a build, a CLI command); say so in `metricReason`. Set `lowerIsBetter` to match (false for throughput).';
 
+/**
+ * A debug build runs slower, and slower in other places, than the one that ships: the
+ * benchmark and the profile use the shipped configuration.
+ */
+const CHOOSE_BUILD =
+  'If `givenBuild` is set, build exactly that way. Otherwise find out whether the code under test is built before it runs (a compiler, a bundler or a release flag: Makefile, CMake, Cargo, go build, dotnet -c Release, a production bundle, NODE_ENV=production) or runs from source with no build step, and how it is built when it ships. Benchmark that configuration, optimizations on (e.g. -O2, --release, -c Release): never a debug build unless a debug build is what ships, since it runs slower and slows down in other places. Write `build`: the build command and flags the benchmark uses and why that is how it ships, or "none: " and why when the code runs from source.';
+
 /** Profile and plan run once per round, and again for each rediagnosis. */
 const ROUND_VISITS = { maxVisits: 10, visitsFrom: 'maxRounds + maxDiagnoses + 2' } as const;
 /** The benchmark plays after every tested edit. */
@@ -126,6 +133,17 @@ export const optimize: Pattern = {
         type: 'string',
         description:
           'Regular expression for the number the benchmark prints, first group (empty: the benchmark step picks the metric that best measures the target)',
+      },
+      {
+        name: 'build',
+        type: 'string',
+        description:
+          'How the code is built for the benchmark (empty: the benchmark step finds out whether there is a build and how it ships)',
+      },
+      {
+        name: 'givenBuild',
+        type: 'string',
+        description: 'The build you gave, if any: the benchmark step keeps it as it is',
       },
       {
         name: 'givenMetric',
@@ -266,7 +284,7 @@ export const optimize: Pattern = {
       label: 'Benchmark',
       description: 'Repeatable, quick, representative, responsive: measured by the engine',
       nodes: [
-        'noteMetric',
+        'noteGiven',
         'designBench',
         'measureBaseline',
         'benchSound',
@@ -324,10 +342,13 @@ export const optimize: Pattern = {
     },
     { id: 'green', kind: 'condition', label: 'Green?', expression: 'baselinePassed' },
     {
-      id: 'noteMetric',
+      id: 'noteGiven',
       kind: 'compute',
-      label: 'Note the given metric',
-      assign: [{ field: 'givenMetric', expr: 'metric' }],
+      label: 'Note what was given',
+      assign: [
+        { field: 'givenMetric', expr: 'metric' },
+        { field: 'givenBuild', expr: 'build' },
+      ],
     },
     {
       id: 'designBench',
@@ -336,7 +357,7 @@ export const optimize: Pattern = {
       label: 'Set up the benchmark',
       maxVisits: 4,
       visitsFrom: 'maxBenchDesigns',
-      directive: `Set up the benchmark for \`target\`: a repeatable situation the engine will play \`benchRuns\` times. ${CHOOSE_METRIC} If \`benchCommand\` is set, keep the situation it plays; if it does not print the metric, wrap it in a script that does. Otherwise write one: a script that plays the real situation \`target\` names at its worst case (the heaviest realistic load, never a situation that cannot happen), with fixed inputs and seeds, and prints the metric. It must take a minute or less, give the same result across runs (no network, nothing shared between runs) and respond to the change: the slow part must dominate it. Put it where it can run against the code (e.g. a bench/ folder) and change no other project file. Write \`scenario\` (the real situation it stands for and why it is the worst case), \`benchCommand\`, \`benchFiles\` (its script and fixtures: they are locked while optimizing), \`metric\` (a regular expression whose first group captures the printed number, or empty for wall-clock time), \`metricName\`, \`metricReason\` and \`lowerIsBetter\`. If \`benchProblem\` is set, the last benchmark failed or was not consistent: fix that by controlling the environment (fixed inputs, warm-up, no background work).`,
+      directive: `Set up the benchmark for \`target\`: a repeatable situation the engine will play \`benchRuns\` times. ${CHOOSE_METRIC} ${CHOOSE_BUILD} If \`benchCommand\` is set, keep the situation it plays; if it does not print the metric, wrap it in a script that does. Otherwise write one: a script that plays the real situation \`target\` names at its worst case (the heaviest realistic load, never a situation that cannot happen), with fixed inputs and seeds, and prints the metric. It must take a minute or less, give the same result across runs (no network, nothing shared between runs) and respond to the change: the slow part must dominate it. Put it where it can run against the code (e.g. a bench/ folder) and change no other project file. Write \`scenario\` (the real situation it stands for and why it is the worst case), \`benchCommand\`, \`benchFiles\` (its script and fixtures: they are locked while optimizing), \`metric\` (a regular expression whose first group captures the printed number, or empty for wall-clock time), \`metricName\`, \`metricReason\` and \`lowerIsBetter\`. If \`benchProblem\` is set, the last benchmark failed or was not consistent: fix that by controlling the environment (fixed inputs, warm-up, no background work).`,
       reads: [
         'target',
         'hint',
@@ -344,6 +365,8 @@ export const optimize: Pattern = {
         'givenMetric',
         'metricName',
         'lowerIsBetter',
+        'givenBuild',
+        'build',
         'benchProblem',
       ],
       writes: [
@@ -354,6 +377,7 @@ export const optimize: Pattern = {
         'metricName',
         'metricReason',
         'lowerIsBetter',
+        'build',
       ],
       retries: 2,
       checks: [
@@ -373,6 +397,15 @@ export const optimize: Pattern = {
         {
           expr: 'empty(givenMetric) || metric == givenMetric',
           message: 'Keep the metric that was given: givenMetric.',
+        },
+        {
+          expr: 'len(build) > 0',
+          message:
+            'Say how the code is built for the benchmark and why that is how it ships, or "none: " and why.',
+        },
+        {
+          expr: 'empty(givenBuild) || build == givenBuild',
+          message: 'Keep the build that was given: givenBuild.',
         },
       ],
     },
@@ -434,12 +467,13 @@ export const optimize: Pattern = {
       kind: 'approval',
       label: 'Approve benchmark',
       message:
-        'Every change is judged by this benchmark and its metric. Is the metric the cost that matters for the target? Is the benchmark a real situation, the worst case, quick, and consistent across runs? Approve to start detecting; its files stay locked.',
+        'Every change is judged by this benchmark and its metric. Is the metric the cost that matters for the target, and the build the one that ships? Is the benchmark a real situation, the worst case, quick, and consistent across runs? Approve to start detecting; its files stay locked.',
       writes: [],
       shows: [
         'metricName',
         'metricReason',
         'lowerIsBetter',
+        'build',
         'scenario',
         'benchCommand',
         'metric',
@@ -474,11 +508,12 @@ export const optimize: Pattern = {
       label: 'Gather data',
       ...ROUND_VISITS,
       directive:
-        'Find out where the cost `metricName` measures goes (time, memory, I/O…), from the big picture down. Run `benchCommand` under a profiler or with instrumentation that fits the stack (e.g. node --cpu-prof, perf, py-spy, dotnet-trace, a GPU frame capture). Never change project files: put scripts and profiles in the scratch folder of the run. Cover three levels: SYSTEM (how busy each resource is: CPU cores, GPU, memory, disk, network; whether the work is balanced between them; whether each task runs on the right resource, and time spent waiting), ALGORITHMIC (the phases and functions that take the most time and the work they do: repeated or needless work, complexity, data structures) and MICRO (the hottest lines of the hottest inner loops). Write in `profile` each command you ran and the numbers it gave, as shares of that cost. If `detectGaps` is set, the last plan did not hold: gather the data it says was missing.',
+        'Find out where the cost `metricName` measures goes (time, memory, I/O…), from the big picture down. Run `benchCommand` under a profiler or with instrumentation that fits the stack (e.g. node --cpu-prof, perf, py-spy, dotnet-trace, a GPU frame capture). Profile the same `build` (adding debug symbols such as -g is fine; turning optimizations off is not). Never change project files: put scripts and profiles in the scratch folder of the run. Cover three levels: SYSTEM (how busy each resource is: CPU cores, GPU, memory, disk, network; whether the work is balanced between them; whether each task runs on the right resource, and time spent waiting), ALGORITHMIC (the phases and functions that take the most time and the work they do: repeated or needless work, complexity, data structures) and MICRO (the hottest lines of the hottest inner loops). Write in `profile` each command you ran and the numbers it gave, as shares of that cost. If `detectGaps` is set, the last plan did not hold: gather the data it says was missing.',
       reads: [
         'target',
         'scenario',
         'metricName',
+        'build',
         'benchCommand',
         'benchOutput',
         'history',
@@ -704,8 +739,8 @@ export const optimize: Pattern = {
   edges: [
     { id: 'start-baseline', from: 'start', to: 'baseline' },
     { id: 'baseline-green', from: 'baseline', to: 'green' },
-    { id: 'green-note', from: 'green', to: 'noteMetric', branch: 'then' },
-    { id: 'note-design', from: 'noteMetric', to: 'designBench' },
+    { id: 'green-note', from: 'green', to: 'noteGiven', branch: 'then' },
+    { id: 'note-design', from: 'noteGiven', to: 'designBench' },
     {
       id: 'green-notGreen',
       from: 'green',
@@ -797,6 +832,7 @@ export const optimize: Pattern = {
           metricReason:
             'A frame-rate drop is felt as long frames; frame time falls in proportion to the work removed, fps does not',
           lowerIsBetter: true,
+          build: 'none: the game runs its JavaScript from source under node, as it ships',
         },
         verdict: v('benchmark written'),
       }),
