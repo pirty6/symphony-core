@@ -528,9 +528,14 @@ are still the oracle for behaviour.
    *representative* (a real situation, at its worst case), *quick* (a minute or less per run),
    *consistent* and *responsive* (the slow part dominates it). The engine plays it
    `benchRuns` times after a warm-up and keeps the median. The metric is the number that
-   `metric` picks out of the output, or wall-clock ms if `metric` is empty. If the runs differ
+   `metric` picks out of the output. If you give no `metric`, the benchmark step chooses the
+   one that best measures the target and says why (`metricName`, `metricReason`). Examples:
+   frame time for a frame-rate drop, p95 latency for slow requests, throughput for a batch
+   job, peak memory for memory pressure. It prefers a number that falls in proportion to the
+   work removed (ms rather than fps). Wall-clock time of the whole command is chosen only when
+   that duration is the problem. A metric you give is kept. If the runs differ
    by more than `maxSpread`, the benchmark is sent back to control its environment (bounded).
-   **👤 Approve** it. Its files are then locked: an edit that touches them is not measured.
+   **👤 Approve** the benchmark and its metric. Its files are then locked: an edit that touches them is not measured.
 3. **Detect, top-down.** An executor profiles the benchmark (scripts in the run's scratch
    folder only). An assessor then names the biggest sink and its level:
    - **SYSTEM**: utilization, balance between resources, and whether work runs on the right one.
@@ -568,7 +573,7 @@ flowchart TD
   n_noGain(["No measurable gain · failed"])
   n_gaveUp(["Gave up · failed"])
   n_baselinePhase[["Green baseline · 2 steps"]]
-  n_benchPhase[["Benchmark · 9 steps"]]
+  n_benchPhase[["Benchmark · 10 steps"]]
   n_detectPhase[["Detect · 4 steps"]]
   n_solvePhase[["Plan the solution · 2 steps"]]
   n_editPhase[["Edit and verify · 20 steps"]]
@@ -608,7 +613,7 @@ flowchart TD
 | Phase | What it does | Steps |
 | --- | --- | --- |
 | Green baseline | Tests must pass before anything changes | Run tests first → Green? |
-| Benchmark | Repeatable, quick, representative, responsive: measured by the engine | Set up the benchmark → Measure the baseline → Consistent? → Not usable → Try another? → Lock the benchmark → Approve benchmark → Start round 1 → Snapshot workspace |
+| Benchmark | Repeatable, quick, representative, responsive: measured by the engine | Note the given metric → Set up the benchmark → Measure the baseline → Consistent? → Not usable → Try another? → Lock the benchmark → Approve benchmark → Start round 1 → Snapshot workspace |
 | Detect | Where the time goes, top-down: system, algorithmic, micro | Gather data → Detect the sink → Big enough? → Gains to keep? |
 | Plan the solution | At the level the problem was found, with its trade-offs | Plan the solution → Approve plan |
 | Edit and verify | Edit; the engine diffs and runs the tests; failures are triaged | Edit → Capture diff → Anything new? → No progress → Run tests → Lint? → No lint run → Run lint → Count attempt → Tests pass? → Attempts left? → Triage failure → Environment? → Run the tests again? → Run again → The reviewed patch? → Back to the reviewed patch → Diagnosis wrong? → Diagnose again? → Back to diagnosis |

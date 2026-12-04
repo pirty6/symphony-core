@@ -25,6 +25,9 @@ function play(over: Partial<DemoScript> = {}, context: Record<string, unknown> =
   return { r, ran, state: r.state.state, end: r.state.cursor };
 }
 
+/** What the demo's benchmark step writes. */
+const designed = demo.agents!.designBench!({}, 1).updates;
+
 /** The benchmark as the engine reports it, with a median of `value`. */
 const bench = (value: number, spread = 0.01) => ({
   passed: true,
@@ -68,6 +71,25 @@ describe('optimize', () => {
     expect(ran('designBench')).toBe(2);
     expect(state.benchProblem).toBe('the runs differ by 0.3 of the median, more than 0.1');
     expect(ran('approveBench')).toBe(0);
+  });
+
+  it('refuses a benchmark that does not say what it measures and why', () => {
+    const { ran, end } = play({
+      agents: {
+        designBench: () => ({
+          updates: { ...designed, metricName: '', metricReason: '' },
+          verdict: { outcome: 'applied', confidence: 0.9, shouldTerminate: false, reason: 'x' },
+        }),
+      },
+    });
+    expect(end).toBe('designBench');
+    expect(ran('measureBaseline')).toBe(0);
+  });
+
+  it('keeps the metric you gave: the benchmark step cannot swap it', () => {
+    const { ran, end } = play({}, { metric: 'p95: ([\\d.]+) ms' });
+    expect(end).toBe('designBench');
+    expect(ran('measureBaseline')).toBe(0);
   });
 
   it('refuses a micro detection that skipped the system and algorithmic levels', () => {
