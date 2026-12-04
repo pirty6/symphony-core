@@ -160,7 +160,9 @@ describe('bench.run', () => {
       ctx(frameBench([100, 10, 12, 11])),
     );
     expect(r).toMatchObject({ passed: true, value: 11, values: [10, 12, 11], spread: 0.0909 });
-    expect(r.output).toMatch(/^3 runs: median 11, spread 9% \(middle half\), range 18%/);
+    expect(r.output).toMatch(
+      /^3 runs on this machine: \d+ cores, load [\d.]+: median 11, spread 9% \(middle half\), range 18%/,
+    );
   });
 
   it('fails the benchmark when one run fails, naming the run', async () => {
