@@ -1,0 +1,825 @@
+import type { Pattern } from '../core/types.js';
+import { withState } from './phases/debate.js';
+import { editVerifyPhase } from './phases/editVerify.js';
+import { DEMO_LENSES } from './phases/lenses.js';
+import { PR_REVIEW_ENTRY, prReviewPhase } from './phases/prReview.js';
+
+const v = (reason: string, confidence = 0.9) => ({
+  outcome: 'applied' as const,
+  confidence,
+  shouldTerminate: false,
+  reason,
+});
+
+const LEVELS = '["SYSTEM", "ALGORITHMIC", "MICRO"]';
+
+/** The engine's own measurement: better than where the round started by at least minGain. */
+const IMPROVED =
+  'benchPassed && if(lowerIsBetter, value <= startValue * (1 - minGain), value >= startValue * (1 + minGain))';
+
+const TARGET_MET =
+  'targetValue == 0 || if(lowerIsBetter, value <= targetValue, value >= targetValue)';
+
+/** Profile and plan run once per round, and again for each rediagnosis. */
+const ROUND_VISITS = { maxVisits: 10, visitsFrom: 'maxRounds + maxDiagnoses + 2' } as const;
+/** The benchmark plays after every tested edit. */
+const EDIT_VISITS = { maxVisits: 20, visitsFrom: 'maxEdits + 2' } as const;
+
+const edit = editVerifyPhase({
+  applyDirective:
+    'Optimize as `plan` says, at the `level` it was planned for, without changing behaviour beyond the approved `tradeoffs`: every entry of `invariants` must still hold and tests are not weakened. Keep the code flexible and maintainable. Never edit `benchFiles`: the benchmark is the measure. If `failureReason` says the benchmark did not improve, the change does not remove the cost: undo it and try another way.',
+  applyReads: [
+    'target',
+    'files',
+    'plan',
+    'level',
+    'hotspots',
+    'tradeoffs',
+    'invariants',
+    'benchFiles',
+    'history',
+    'reviewComments',
+  ],
+  triageReads: ['target', 'level', 'plan', 'invariants'],
+  success: 'checkBench',
+  reviewedExit: 'acceptAnyway',
+  giveUp: 'gaveUp',
+  rediagnose: { node: 'profile', gaps: 'detectGaps' },
+});
+const prReview = prReviewPhase({
+  subject: 'target',
+  against: ['plan', 'tradeoffs', 'invariants'],
+  edit: 'apply',
+  approved: 'reachedTarget',
+  stopped: 'reviewStopped',
+  reviewNote:
+    ' The change is an optimization: `history` holds what the engine measured each round. A loss of accuracy or behaviour beyond the approved `tradeoffs`, or code made hard to change for a small gain, is BLOCKING.',
+  reviewReads: ['history', 'tradeoffs'],
+});
+
+/**
+ * Optimize (after Garney and Preisz, Video Game Optimization): benchmark, detect, solve,
+ * check, repeat. The engine plays the benchmark and judges every change by its numbers;
+ * detection works top-down (system, then algorithmic, then micro) and the solution stays
+ * at the level the problem was found. Tests are the oracle for behaviour, as in refactor.
+ */
+export const optimize: Pattern = {
+  name: 'optimize',
+  description:
+    'Make something measurably faster: a benchmark the engine plays, top-down detection (system, algorithmic, micro), a solution at the same level, re-measured each round until the target is met.',
+  verbTriggers: [
+    'optimize',
+    'optimise',
+    'speed up',
+    'faster',
+    'slow',
+    'performance',
+    'latency',
+    'throughput',
+    'bottleneck',
+  ],
+  requiredContext: ['target'],
+  goalFrom: 'target',
+  result: [
+    'history',
+    'baselineValue',
+    'value',
+    'targetMet',
+    'level',
+    'hotspots',
+    'tradeoffs',
+    'reviewDecision',
+    'reviewComments',
+    'changedFiles',
+    'failureKind',
+    'failureReason',
+  ],
+  maxSteps: 400,
+  state: withState(
+    [
+      {
+        name: 'target',
+        type: 'string',
+        description:
+          'What is slow, in which real situation (e.g. "the explosion scene drops to 20 fps")',
+      },
+      {
+        name: 'hint',
+        type: 'string',
+        description:
+          'Optional constraints, above all the accuracy the results need (exact math, or visual only)',
+      },
+      {
+        name: 'benchCommand',
+        type: 'string',
+        description: 'Command that plays the benchmark (empty: one is written)',
+      },
+      {
+        name: 'metric',
+        type: 'string',
+        description:
+          'Regular expression for the number the benchmark prints, first group (empty: wall-clock ms)',
+      },
+      {
+        name: 'lowerIsBetter',
+        type: 'boolean',
+        initial: true,
+        description: 'False for throughput such as fps or ops/s',
+      },
+      {
+        name: 'targetValue',
+        type: 'number',
+        description: 'Where the metric needs to be (0: one round that improves it)',
+      },
+      {
+        name: 'scenario',
+        type: 'string',
+        description: 'The real, worst-case situation the benchmark plays, and why it is the one',
+      },
+      {
+        name: 'benchFiles',
+        type: 'string[]',
+        description: 'Files the benchmark is made of: locked while optimizing',
+      },
+      { name: 'benchRuns', type: 'number', initial: 5, min: 3, description: 'Measured runs' },
+      {
+        name: 'benchTimeoutMs',
+        type: 'number',
+        initial: 120_000,
+        min: 1000,
+        description: 'Longest one benchmark run may take: a good one takes a minute or less',
+      },
+      {
+        name: 'maxSpread',
+        type: 'number',
+        initial: 0.1,
+        description: 'Most the runs may differ, as a share of the median: a consistent benchmark',
+      },
+      {
+        name: 'minGain',
+        type: 'number',
+        initial: 0.05,
+        description: 'Least share a change must improve the metric by to count',
+      },
+      { name: 'benchPassed', type: 'boolean' },
+      { name: 'benchOutput', type: 'string', description: 'The last benchmark, run by the engine' },
+      { name: 'benchValues', type: 'number[]' },
+      { name: 'benchSpread', type: 'number' },
+      { name: 'benchHash', type: 'string', description: 'The benchmark files when approved' },
+      { name: 'benchCheckHash', type: 'string' },
+      {
+        name: 'benchProblem',
+        type: 'string',
+        description: 'Why the last benchmark design was not usable',
+      },
+      { name: 'benchDesigns', type: 'number' },
+      { name: 'maxBenchDesigns', type: 'number', initial: 2, min: 1 },
+      { name: 'baselineValue', type: 'number', description: 'The metric before any change' },
+      { name: 'startValue', type: 'number', description: 'The metric when this round started' },
+      { name: 'value', type: 'number', description: 'The metric after the last change' },
+      { name: 'targetMet', type: 'boolean' },
+      {
+        name: 'profile',
+        type: 'string',
+        description: 'Commands run and where the time goes, at each level',
+      },
+      { name: 'level', type: 'string', description: 'SYSTEM | ALGORITHMIC | MICRO' },
+      {
+        name: 'ruledOut',
+        type: 'string[]',
+        description: 'Each higher level ruled out, with the numbers that rule it out',
+      },
+      {
+        name: 'hotspots',
+        type: 'string[]',
+        description: '"path:line — N% of the benchmark — what it does", biggest first',
+      },
+      {
+        name: 'sinkShare',
+        type: 'number',
+        description: 'Share of the benchmark (0-100) the sink to fix takes',
+      },
+      {
+        name: 'minSinkShare',
+        type: 'number',
+        initial: 10,
+        description: 'Smallest sink worth optimizing, as a share of the benchmark',
+      },
+      { name: 'detectGaps', type: 'string[]', description: 'What the last plan got wrong' },
+      { name: 'solutionLevel', type: 'string' },
+      { name: 'files', type: 'string[]', description: 'Files to change' },
+      { name: 'plan', type: 'string', description: 'Step-by-step solution' },
+      {
+        name: 'tradeoffs',
+        type: 'string[]',
+        description: 'What the gain costs: accuracy, memory, maintainability',
+      },
+      {
+        name: 'invariants',
+        type: 'string[]',
+        description: 'Behaviour that must not change, and the tests that prove it',
+      },
+      { name: 'rounds', type: 'number', description: 'Rounds that improved the metric' },
+      { name: 'maxRounds', type: 'number', initial: 3, min: 1 },
+      {
+        name: 'history',
+        type: 'string[]',
+        description: 'Each measured change: round, level, before -> after',
+      },
+    ],
+    edit,
+    prReview,
+  ),
+  start: 'start',
+  groups: [
+    {
+      id: 'baselinePhase',
+      label: 'Green baseline',
+      description: 'Tests must pass before anything changes',
+      nodes: ['baseline', 'green'],
+    },
+    {
+      id: 'benchPhase',
+      label: 'Benchmark',
+      description: 'Repeatable, quick, representative, responsive: measured by the engine',
+      nodes: [
+        'designBench',
+        'measureBaseline',
+        'benchSound',
+        'benchRejectedRun',
+        'designsLeft',
+        'lockBench',
+        'approveBench',
+        'firstRound',
+        'snapshot',
+      ],
+    },
+    {
+      id: 'detectPhase',
+      label: 'Detect',
+      description: 'Where the time goes, top-down: system, algorithmic, micro',
+      nodes: ['profile', 'detect', 'bigSink', 'improvedBefore'],
+    },
+    {
+      id: 'solvePhase',
+      label: 'Plan the solution',
+      description: 'At the level the problem was found, with its trade-offs',
+      nodes: ['planFix', 'approvePlan'],
+    },
+    edit.group,
+    {
+      id: 'checkPhase',
+      label: 'Check',
+      description: 'The engine plays the untouched benchmark again',
+      nodes: [
+        'checkBench',
+        'benchIntact',
+        'benchTouched',
+        'measure',
+        'improved',
+        'noGainRun',
+        'gainAttemptsLeft',
+        'record',
+        'targetReached',
+        'anotherRound',
+        'nextRound',
+      ],
+    },
+    prReview.group,
+  ],
+  nodes: [
+    { id: 'start', kind: 'start', label: 'Start' },
+    {
+      id: 'baseline',
+      kind: 'tool',
+      label: 'Run tests first',
+      tool: 'tests.run',
+      args: { reuse: true },
+      inputs: { command: 'testCommand', timeoutMs: 'testTimeoutMs' },
+      output: { passed: 'baselinePassed', output: 'baselineOutput', command: 'testCommand' },
+    },
+    { id: 'green', kind: 'condition', label: 'Green?', expression: 'baselinePassed' },
+    {
+      id: 'designBench',
+      kind: 'agent',
+      role: 'executor',
+      label: 'Set up the benchmark',
+      maxVisits: 4,
+      visitsFrom: 'maxBenchDesigns',
+      directive:
+        'Set up the benchmark for `target`: a repeatable situation the engine will play `benchRuns` times. If `benchCommand` is set, use it as it is and describe it. Otherwise write one: a script that plays the real situation `target` names at its worst case (the heaviest realistic load, never a situation that cannot happen), with fixed inputs and seeds, and prints the measured number. It must take a minute or less, give the same result across runs (no network, nothing shared between runs) and respond to the change: the slow part must dominate it. Put it where it can run against the code (e.g. a bench/ folder) and change no other project file. Write `scenario` (the real situation it stands for and why it is the worst case), `benchCommand`, `benchFiles` (its script and fixtures: they are locked while optimizing), `metric` (a regular expression whose first group captures the printed number; empty measures wall-clock ms) and `lowerIsBetter` (false for throughput such as fps or ops/s). If `benchProblem` is set, the last benchmark failed or was not consistent: fix that by controlling the environment (fixed inputs, warm-up, no background work).',
+      reads: ['target', 'hint', 'benchCommand', 'metric', 'lowerIsBetter', 'benchProblem'],
+      writes: ['scenario', 'benchCommand', 'benchFiles', 'metric', 'lowerIsBetter'],
+      retries: 2,
+      checks: [
+        { expr: 'len(benchCommand) > 0', message: 'Give the command that plays the benchmark.' },
+        {
+          expr: 'len(scenario) > 0',
+          message: 'Say which real, worst-case situation it plays and why.',
+        },
+        {
+          expr: 'len(benchFiles) > 0',
+          message: 'List the files the benchmark is made of: they are locked while optimizing.',
+        },
+      ],
+    },
+    {
+      id: 'measureBaseline',
+      kind: 'tool',
+      label: 'Measure the baseline',
+      tool: 'bench.run',
+      maxVisits: 4,
+      visitsFrom: 'maxBenchDesigns',
+      inputs: {
+        command: 'benchCommand',
+        metric: 'metric',
+        runs: 'benchRuns',
+        timeoutMs: 'benchTimeoutMs',
+      },
+      output: {
+        passed: 'benchPassed',
+        value: 'baselineValue',
+        values: 'benchValues',
+        spread: 'benchSpread',
+        output: 'benchOutput',
+      },
+    },
+    {
+      id: 'benchSound',
+      kind: 'condition',
+      label: 'Consistent?',
+      expression: 'benchPassed && benchSpread <= maxSpread',
+    },
+    {
+      id: 'benchRejectedRun',
+      kind: 'compute',
+      label: 'Not usable',
+      assign: [
+        { field: 'benchDesigns', expr: 'benchDesigns + 1' },
+        {
+          field: 'benchProblem',
+          expr: 'if(benchPassed, "the runs differ by " + text(benchSpread) + " of the median, more than " + text(maxSpread), "the benchmark failed: " + benchOutput)',
+        },
+      ],
+    },
+    {
+      id: 'designsLeft',
+      kind: 'condition',
+      label: 'Try another?',
+      expression: 'benchDesigns < maxBenchDesigns',
+    },
+    {
+      id: 'lockBench',
+      kind: 'tool',
+      label: 'Lock the benchmark',
+      tool: 'git.diff',
+      inputs: { paths: 'benchFiles' },
+      output: { hash: 'benchHash' },
+    },
+    {
+      id: 'approveBench',
+      kind: 'approval',
+      label: 'Approve benchmark',
+      message:
+        'Every change is judged by this benchmark. Is it a real situation, the worst case, quick, and consistent across runs? Approve to start detecting; its files stay locked.',
+      writes: [],
+      shows: [
+        'scenario',
+        'benchCommand',
+        'metric',
+        'lowerIsBetter',
+        'baselineValue',
+        'benchValues',
+        'benchSpread',
+        'benchFiles',
+        'targetValue',
+      ],
+    },
+    {
+      id: 'firstRound',
+      kind: 'compute',
+      label: 'Start round 1',
+      assign: [
+        { field: 'startValue', expr: 'baselineValue' },
+        { field: 'value', expr: 'baselineValue' },
+      ],
+    },
+    {
+      id: 'snapshot',
+      kind: 'tool',
+      label: 'Snapshot workspace',
+      tool: 'git.diff',
+      // The benchmark written above is not progress: edits must change the workspace from here.
+      output: { hash: 'baseDiffHash' },
+    },
+    {
+      id: 'profile',
+      kind: 'agent',
+      role: 'executor',
+      label: 'Gather data',
+      ...ROUND_VISITS,
+      directive:
+        'Find out where the time of the benchmark goes, from the big picture down. Run `benchCommand` under a profiler or with instrumentation that fits the stack (e.g. node --cpu-prof, perf, py-spy, dotnet-trace, a GPU frame capture). Never change project files: put scripts and profiles in the scratch folder of the run. Cover three levels: SYSTEM (how busy each resource is: CPU cores, GPU, memory, disk, network; whether the work is balanced between them; whether each task runs on the right resource, and time spent waiting), ALGORITHMIC (the phases and functions that take the most time and the work they do: repeated or needless work, complexity, data structures) and MICRO (the hottest lines of the hottest inner loops). Write in `profile` each command you ran and the numbers it gave, as shares of the benchmark time. If `detectGaps` is set, the last plan did not hold: gather the data it says was missing.',
+      reads: ['target', 'scenario', 'benchCommand', 'benchOutput', 'history', 'detectGaps'],
+      writes: ['profile'],
+      retries: 2,
+      checks: [{ expr: 'len(profile) > 0', message: 'Write what you ran and what it measured.' }],
+    },
+    {
+      id: 'detect',
+      kind: 'agent',
+      role: 'assessor',
+      label: 'Detect the sink',
+      ...ROUND_VISITS,
+      directive:
+        'From `profile` only, find the biggest performance sink of the benchmark and the level to solve it at, top-down. SYSTEM first: is a resource over-used while another idles, is work on the wrong resource, does it wait (I/O, locks, synchronization)? Then ALGORITHMIC: can work be removed with a better algorithm or data structure? MICRO last: a hot inner loop, line by line (branches, memory access, instruction cost). Set `level` to the first level that explains the cost, and in `ruledOut` give one entry per higher level with the numbers that rule it out. List `hotspots` as "path:line — N% of the benchmark — what it does", biggest first, and set `sinkShare` to the share (0-100) of the benchmark the sink you would fix takes. Every number comes from `profile`; `history` holds the earlier rounds.',
+      reads: ['target', 'scenario', 'profile', 'history', 'detectGaps'],
+      writes: ['level', 'ruledOut', 'hotspots', 'sinkShare'],
+      retries: 2,
+      checks: [
+        {
+          expr: `includes(${LEVELS}, level)`,
+          message: 'level must be SYSTEM, ALGORITHMIC or MICRO.',
+        },
+        {
+          expr: 'level == "SYSTEM" || (level == "ALGORITHMIC" && len(ruledOut) >= 1) || (level == "MICRO" && len(ruledOut) >= 2)',
+          message:
+            'Work top-down: in ruledOut, say why the system level (and, for MICRO, the algorithmic level) is not where the time goes.',
+        },
+        { expr: 'len(hotspots) > 0', message: 'List the hotspots with their share.' },
+        {
+          expr: 'sinkShare >= 0 && sinkShare <= 100',
+          message: 'sinkShare is a share of the benchmark, 0 to 100.',
+        },
+      ],
+    },
+    {
+      id: 'bigSink',
+      kind: 'condition',
+      label: 'Big enough?',
+      // Do not optimize what is not a big performance sink.
+      expression: 'sinkShare >= minSinkShare',
+    },
+    {
+      id: 'improvedBefore',
+      kind: 'condition',
+      label: 'Gains to keep?',
+      expression: 'rounds > 0',
+    },
+    {
+      id: 'planFix',
+      kind: 'agent',
+      role: 'assessor',
+      label: 'Plan the solution',
+      ...ROUND_VISITS,
+      complexityShift: 1,
+      directive:
+        'Plan how to remove the cost of the first `hotspots` entry, at the same level as `level`: SYSTEM rebalances work between resources, moves it to the right resource or stops the waiting; ALGORITHMIC removes work with a better algorithm or data structure; MICRO changes the inner loop line by line. Set `solutionLevel` to that level. Aim for the biggest gain for the least effort, and keep the code flexible and maintainable. List the `files`, a step-by-step `plan`, and in `tradeoffs` what the gain costs (accuracy, as when a faster math function is less precise: say whether `target` and `hint` can afford it; memory; maintainability), or "none" and why. In `invariants`, the behaviour that must not change and the tests that prove it. Never plan a change to `benchFiles`: the benchmark is the measure.',
+      reads: [
+        'target',
+        'hint',
+        'level',
+        'ruledOut',
+        'hotspots',
+        'profile',
+        'history',
+        'benchFiles',
+      ],
+      writes: ['solutionLevel', 'files', 'plan', 'tradeoffs', 'invariants'],
+      retries: 2,
+      checks: [
+        {
+          expr: 'solutionLevel == level',
+          message: 'Solve at the level the problem was found: solutionLevel must equal level.',
+        },
+        { expr: 'len(files) > 0', message: 'List the files to change.' },
+        { expr: 'len(plan) > 0', message: 'Write the plan.' },
+        {
+          expr: 'len(tradeoffs) > 0',
+          message:
+            'Name what the gain costs (accuracy, memory, maintainability), or "none" and why.',
+        },
+        {
+          expr: 'len(invariants) > 0',
+          message: 'List the behaviour that must not change and the tests that prove it.',
+        },
+      ],
+    },
+    {
+      id: 'approvePlan',
+      kind: 'approval',
+      label: 'Approve plan',
+      ...ROUND_VISITS,
+      message:
+        'Review where the time goes, the level, the plan and what it trades away. Approve to let the executor edit; the engine reruns the tests, then the benchmark.',
+      writes: [],
+      shows: [
+        'level',
+        'ruledOut',
+        'hotspots',
+        'sinkShare',
+        'plan',
+        'tradeoffs',
+        'invariants',
+        'startValue',
+        'history',
+      ],
+    },
+    ...edit.nodes,
+    {
+      id: 'checkBench',
+      kind: 'tool',
+      label: 'Benchmark untouched?',
+      tool: 'git.diff',
+      ...EDIT_VISITS,
+      inputs: { paths: 'benchFiles' },
+      output: { hash: 'benchCheckHash' },
+    },
+    {
+      id: 'benchIntact',
+      kind: 'condition',
+      label: 'Same benchmark?',
+      expression: 'benchCheckHash == benchHash',
+    },
+    {
+      id: 'benchTouched',
+      kind: 'compute',
+      label: 'Benchmark changed',
+      assign: [
+        { field: 'failureKind', expr: '"PATCH"' },
+        {
+          field: 'failureReason',
+          expr: '"the edit changed the benchmark (" + join(benchFiles, ", ") + "): restore it; only the code under test may change"',
+        },
+      ],
+    },
+    {
+      id: 'measure',
+      kind: 'tool',
+      label: 'Measure',
+      tool: 'bench.run',
+      ...EDIT_VISITS,
+      inputs: {
+        command: 'benchCommand',
+        metric: 'metric',
+        runs: 'benchRuns',
+        timeoutMs: 'benchTimeoutMs',
+      },
+      output: {
+        passed: 'benchPassed',
+        value: 'value',
+        values: 'benchValues',
+        spread: 'benchSpread',
+        output: 'benchOutput',
+      },
+    },
+    { id: 'improved', kind: 'condition', label: 'Faster?', expression: IMPROVED },
+    {
+      id: 'noGainRun',
+      kind: 'compute',
+      label: 'No gain',
+      assign: [
+        { field: 'failureKind', expr: '"NO_GAIN"' },
+        {
+          field: 'failureReason',
+          expr: 'if(benchPassed, "the benchmark went from " + text(startValue) + " to " + text(value) + ", not better by " + text(minGain) + " of it", "the benchmark failed after the edit: " + benchOutput)',
+        },
+      ],
+    },
+    {
+      id: 'gainAttemptsLeft',
+      kind: 'condition',
+      label: 'Attempts left?',
+      expression: 'attempts < maxAttempts && edits < maxEdits',
+    },
+    {
+      id: 'record',
+      kind: 'compute',
+      label: 'Record the gain',
+      assign: [
+        {
+          field: 'history',
+          expr: 'append(history, "round " + text(rounds + 1) + " · " + level + " · " + text(startValue) + " -> " + text(value))',
+        },
+        { field: 'targetMet', expr: TARGET_MET },
+        { field: 'failureKind', expr: '""' },
+        { field: 'failureReason', expr: '""' },
+      ],
+    },
+    { id: 'targetReached', kind: 'condition', label: 'Target met?', expression: 'targetMet' },
+    {
+      id: 'anotherRound',
+      kind: 'condition',
+      label: 'Another round?',
+      // Once the review sent the change back, its fixes go back to the review, not to a new round.
+      expression: 'reviewRounds == 0 && rounds + 1 < maxRounds',
+    },
+    {
+      id: 'nextRound',
+      kind: 'compute',
+      label: 'Next round',
+      assign: [
+        { field: 'rounds', expr: 'rounds + 1' },
+        { field: 'startValue', expr: 'value' },
+        { field: 'attempts', expr: '0' },
+        { field: 'detectGaps', expr: '[]' },
+      ],
+    },
+    ...prReview.nodes,
+    { id: 'reachedTarget', kind: 'condition', label: 'Target met?', expression: 'targetMet' },
+    { id: 'optimized', kind: 'end', label: 'Optimized', outcome: 'success' },
+    { id: 'shortOfTarget', kind: 'end', label: 'Faster, short of target', outcome: 'partial' },
+    { id: 'reviewStopped', kind: 'end', label: 'Stopped at review', outcome: 'partial' },
+    { id: 'notGreen', kind: 'end', label: 'Tests failing before', outcome: 'failed' },
+    { id: 'noBench', kind: 'end', label: 'No consistent benchmark', outcome: 'failed' },
+    { id: 'benchRejected', kind: 'end', label: 'Benchmark rejected', outcome: 'partial' },
+    { id: 'noBigSink', kind: 'end', label: 'Nothing big to optimize', outcome: 'partial' },
+    { id: 'planRejected', kind: 'end', label: 'Plan rejected', outcome: 'partial' },
+    { id: 'noGain', kind: 'end', label: 'No measurable gain', outcome: 'failed' },
+    { id: 'gaveUp', kind: 'end', label: 'Gave up', outcome: 'failed' },
+  ],
+  edges: [
+    { id: 'start-baseline', from: 'start', to: 'baseline' },
+    { id: 'baseline-green', from: 'baseline', to: 'green' },
+    { id: 'green-design', from: 'green', to: 'designBench', branch: 'then' },
+    {
+      id: 'green-notGreen',
+      from: 'green',
+      to: 'notGreen',
+      branch: 'else',
+      label: 'fix the tests first',
+    },
+    { id: 'design-measure', from: 'designBench', to: 'measureBaseline' },
+    { id: 'measure-sound', from: 'measureBaseline', to: 'benchSound' },
+    { id: 'sound-lock', from: 'benchSound', to: 'lockBench', branch: 'then' },
+    { id: 'sound-rejected', from: 'benchSound', to: 'benchRejectedRun', branch: 'else' },
+    { id: 'rejected-left', from: 'benchRejectedRun', to: 'designsLeft' },
+    {
+      id: 'left-design',
+      from: 'designsLeft',
+      to: 'designBench',
+      branch: 'then',
+      label: 'control the environment',
+    },
+    { id: 'left-noBench', from: 'designsLeft', to: 'noBench', branch: 'else' },
+    { id: 'lock-approve', from: 'lockBench', to: 'approveBench' },
+    { id: 'approve-first', from: 'approveBench', to: 'firstRound', branch: 'approved' },
+    { id: 'approve-rejected', from: 'approveBench', to: 'benchRejected', branch: 'rejected' },
+    { id: 'first-snapshot', from: 'firstRound', to: 'snapshot' },
+    { id: 'snapshot-profile', from: 'snapshot', to: 'profile' },
+    { id: 'profile-detect', from: 'profile', to: 'detect' },
+    { id: 'detect-big', from: 'detect', to: 'bigSink' },
+    { id: 'big-plan', from: 'bigSink', to: 'planFix', branch: 'then' },
+    { id: 'big-before', from: 'bigSink', to: 'improvedBefore', branch: 'else' },
+    {
+      id: 'before-review',
+      from: 'improvedBefore',
+      to: PR_REVIEW_ENTRY,
+      branch: 'then',
+      label: 'review the gains so far',
+    },
+    { id: 'before-noBigSink', from: 'improvedBefore', to: 'noBigSink', branch: 'else' },
+    { id: 'plan-approve', from: 'planFix', to: 'approvePlan' },
+    { id: 'approve-apply', from: 'approvePlan', to: edit.entry, branch: 'approved' },
+    { id: 'approvePlan-rejected', from: 'approvePlan', to: 'planRejected', branch: 'rejected' },
+    ...edit.edges,
+    { id: 'check-intact', from: 'checkBench', to: 'benchIntact' },
+    { id: 'intact-measure', from: 'benchIntact', to: 'measure', branch: 'then' },
+    { id: 'intact-touched', from: 'benchIntact', to: 'benchTouched', branch: 'else' },
+    { id: 'touched-left', from: 'benchTouched', to: 'gainAttemptsLeft' },
+    { id: 'measure-improved', from: 'measure', to: 'improved' },
+    { id: 'improved-record', from: 'improved', to: 'record', branch: 'then' },
+    { id: 'improved-noGain', from: 'improved', to: 'noGainRun', branch: 'else' },
+    { id: 'noGain-left', from: 'noGainRun', to: 'gainAttemptsLeft' },
+    {
+      id: 'gainLeft-apply',
+      from: 'gainAttemptsLeft',
+      to: edit.entry,
+      branch: 'then',
+      label: 'edit again',
+    },
+    { id: 'gainLeft-noGain', from: 'gainAttemptsLeft', to: 'noGain', branch: 'else' },
+    { id: 'record-target', from: 'record', to: 'targetReached' },
+    { id: 'target-review', from: 'targetReached', to: PR_REVIEW_ENTRY, branch: 'then' },
+    { id: 'target-another', from: 'targetReached', to: 'anotherRound', branch: 'else' },
+    { id: 'another-next', from: 'anotherRound', to: 'nextRound', branch: 'then' },
+    {
+      id: 'another-review',
+      from: 'anotherRound',
+      to: PR_REVIEW_ENTRY,
+      branch: 'else',
+      label: 'rounds spent',
+    },
+    { id: 'next-profile', from: 'nextRound', to: 'profile', label: 'find the next sink' },
+    ...prReview.edges,
+    { id: 'reached-optimized', from: 'reachedTarget', to: 'optimized', branch: 'then' },
+    { id: 'reached-short', from: 'reachedTarget', to: 'shortOfTarget', branch: 'else' },
+  ],
+  demo: {
+    context: {
+      target: 'The explosion scene of level 3 drops below 30 fps on the minimum-spec laptop',
+      targetValue: 33.3,
+    },
+    agents: {
+      ...DEMO_LENSES.agents,
+      designBench: () => ({
+        updates: {
+          scenario:
+            'Level 3 explosion with the 4,000-particle cap reached: the heaviest scene players hit',
+          benchCommand: 'node bench/explosion.js',
+          benchFiles: ['bench/explosion.js'],
+          metric: 'frame: ([\\d.]+) ms',
+          lowerIsBetter: true,
+        },
+        verdict: v('benchmark written'),
+      }),
+      profile: () => ({
+        updates: {
+          profile:
+            'node --cpu-prof bench/explosion.js: main thread 97% busy, GPU 35%; collide() 71% of the frame, update() 12%',
+        },
+        verdict: v('profiled'),
+      }),
+      detect: () => ({
+        updates: {
+          level: 'ALGORITHMIC',
+          ruledOut: [
+            'SYSTEM: the frame is CPU-bound and collision is CPU work on the right resource; moving it to another core keeps the same 71%',
+          ],
+          hotspots: [
+            'src/particles.ts:42 — 71% of the benchmark — collide() checks every pair of particles',
+          ],
+          sinkShare: 71,
+        },
+        verdict: v('found the sink'),
+      }),
+      planFix: () => ({
+        updates: {
+          solutionLevel: 'ALGORITHMIC',
+          files: ['src/particles.ts'],
+          plan: '1. bucket particles in a uniform grid each frame\n2. collide() only checks neighbouring cells',
+          tradeoffs: ['memory: one grid of 64x64 cells (about 40 KB); results stay exact'],
+          invariants: ['every colliding pair is still found: src/particles.test.ts'],
+        },
+        verdict: v('planned'),
+      }),
+      apply: () => ({
+        updates: { changes: ['src/particles.ts: collide() checks neighbouring grid cells only'] },
+        verdict: v('optimized'),
+      }),
+      triage: () => ({
+        updates: { failureKind: 'PATCH', failureReason: 'a pair across a cell edge was missed' },
+        verdict: v('triaged'),
+      }),
+      prReview: () => ({
+        updates: {
+          reviewDecision: 'APPROVE',
+          reviewComments: [],
+          reviewSummary: 'The grid removes the pairwise checks; the collision tests still pass.',
+        },
+        verdict: v('approved'),
+      }),
+    },
+    tools: {
+      ...DEMO_LENSES.tools,
+      baseline: () => ({ passed: true, output: 'Tests 40 passed', command: 'npm test' }),
+      measureBaseline: () => ({
+        passed: true,
+        value: 48.2,
+        values: [48.2, 47.9, 48.6, 48.1, 48.4],
+        spread: 0.0145,
+        output: '5 runs: median 48.2, spread 1%',
+        command: 'node bench/explosion.js',
+      }),
+      lockBench: () => ({
+        diff: '+// explosion bench',
+        hash: 'bench',
+        files: ['bench/explosion.js'],
+      }),
+      snapshot: () => ({ diff: '', hash: 'base', files: [] }),
+      captureDiff: () => ({
+        diff: '--- a/src/particles.ts\n+++ b/src/particles.ts\n+const grid = new Grid(64);',
+        hash: 'grid-1',
+        files: ['src/particles.ts'],
+      }),
+      runTests: () => ({ passed: true, output: 'Tests 40 passed', command: 'npm test' }),
+      checkBench: () => ({
+        diff: '+// explosion bench',
+        hash: 'bench',
+        files: ['bench/explosion.js'],
+      }),
+      measure: () => ({
+        passed: true,
+        value: 21.5,
+        values: [21.5, 21.3, 21.9, 21.4, 21.6],
+        spread: 0.0279,
+        output: '5 runs: median 21.5, spread 3%',
+        command: 'node bench/explosion.js',
+      }),
+    },
+    approvals: {
+      approveBench: () => ({ approved: true }),
+      approvePlan: () => ({ approved: true }),
+    },
+  },
+};

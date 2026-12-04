@@ -47,6 +47,7 @@ const ROUND_TRIP_PATTERNS = [
   'investigate',
   'fix',
   'refactor',
+  'optimize',
   'implement',
   'backlog',
   'review',
@@ -87,6 +88,10 @@ describe('parseDraft', () => {
 
   it('refactor survives the round trip the maestro gives it, field for field', () => {
     expectRoundTrips('refactor');
+  });
+
+  it('optimize survives the round trip the maestro gives it, field for field', () => {
+    expectRoundTrips('optimize');
   });
 
   it('implement survives the round trip the maestro gives it, field for field', () => {
