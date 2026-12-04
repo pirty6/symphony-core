@@ -17,8 +17,8 @@ Shared building blocks (in [`src/patterns/phases/`](../src/patterns/phases)):
 | Evidence and citations | investigate, fix, implement, review | Every finding cites `path:line` with a quote, or a URL / named source. The engine checks file citations; failures go to `unverified`, not into the answer. |
 | Gap research (chase) | investigate, review | A research step whose every fact is cited and checked, then merged; the pattern judges again with what it found, bounded. investigate chases its gaps and the objections sent back; review chases the claims it could not settle and the objections its debate sent back. |
 | Challenge (debate) | investigate, fix, implement, review (findings-shaped) | By complexity: a skeptic (≥2; read-only tools and another model family; at most 5 objections, each naming the finding or quoted claim it attacks; an objection repeated word for word from an earlier round is reported as unresolved instead of researched again, while a reworded one is treated as new), a pragmatist (from complexity `pragmatistFrom`, 3) who triages each one as REAL or THEORETICAL with a cited reason, a second independent investigator (4). REAL objections go back to research, bounded by `maxDebateRounds`; the next answer must resolve, rebut or mark OPEN each one by its tag; those still open are reported. |
-| Edit and verify | fix, refactor, implement | An executor edits; the engine captures the diff (an edit that changed nothing is caught), runs the tests and the linter, and triages failures: environment, wrong diagnosis (back to research), or try again, bounded by `maxAttempts`. |
-| PR review | fix, refactor, implement | A reviewer reads the diff, with review's categories and Clean Code ids; each comment cites its line with a quote, and each BLOCKING one names what it bears on (the goal, what it is checked against, tests or Clean Code). Blocking comments go back to editing, bounded; you can accept despite the review. |
+| Edit and verify | fix, refactor, optimize, implement | An executor edits; the engine captures the diff (an edit that changed nothing is caught), runs the tests and the linter, and triages failures: environment, wrong diagnosis (back to research), or try again, bounded by `maxAttempts`. |
+| PR review | fix, refactor, optimize, implement | A reviewer reads the diff, with review's categories and Clean Code ids; each comment cites its line with a quote, and each BLOCKING one names what it bears on (the goal, what it is checked against, tests or Clean Code). Blocking comments go back to editing, bounded; you can accept despite the review. |
 
 **Code standard.** Every step that writes or reviews code is held to the practices of *Clean
 Code* (Robert C. Martin), summarized in our own words in
@@ -515,6 +515,107 @@ flowchart TD
 | PR review | Review the change; blocking comments go back to editing until approved | Lenses not played yet? → Brief the pillar lenses → Lenses to play? → Look through each pillar → Check citations → Record what the lenses found → No lens to play → PR review → Approved? → Review again? → Back to editing → Accept despite review? |
 
 <!-- /flow:refactor -->
+
+## optimize
+
+Make something measurably faster, after Garney and Preisz, *Video Game Optimization*:
+benchmark, detect, solve, check, and repeat until the target is met. The engine plays the
+benchmark itself (`bench.run`), so "it got faster" is a measurement, not a claim. The tests
+are still the oracle for behaviour.
+
+1. **Green baseline.** As in refactor: an optimization must not change what callers see.
+2. **Benchmark.** A repeatable situation, written if `benchCommand` is not given. It must be
+   *representative* (a real situation, at its worst case), *quick* (a minute or less per run),
+   *consistent* and *responsive* (the slow part dominates it). The engine plays it
+   `benchRuns` times after a warm-up and keeps the median. The metric is the number that
+   `metric` picks out of the output, or wall-clock ms if `metric` is empty. If the runs differ
+   by more than `maxSpread`, the benchmark is sent back to control its environment (bounded).
+   **👤 Approve** it. Its files are then locked: an edit that touches them is not measured.
+3. **Detect, top-down.** An executor profiles the benchmark (scripts in the run's scratch
+   folder only). An assessor then names the biggest sink and its level:
+   - **SYSTEM**: utilization, balance between resources, and whether work runs on the right one.
+   - **ALGORITHMIC**: work that a better algorithm or data structure removes.
+   - **MICRO**: the hot inner loop, line by line.
+
+   A lower level needs `ruledOut` evidence for each higher one. A sink under `minSinkShare` %
+   of the benchmark is not optimized.
+4. **Plan the solution at the same level** (the engine checks `solutionLevel == level`). The
+   plan names its `tradeoffs`, such as a faster but less precise math function. **👤 Approve** it.
+5. **Edit and verify**, then the engine **measures** again. A change that is not better by
+   `minGain` goes back to editing (bounded). If the target (`targetValue`; 0 means one
+   improving round) is not met, another round starts from the new numbers, up to `maxRounds`.
+6. **PR review**, with each round's measured `history`. It ends *success* when the target is
+   met and *partial* when it is faster but short of the target.
+
+<!-- flow:optimize -->
+<!-- Generated from src/patterns by `npm run docs`: edit the pattern, not this block. -->
+
+```mermaid
+flowchart TD
+  n_start(["Start"])
+  n_testRulesDue{"Check the test rules?"}
+  n_scanTests[/"🔧 Scan the changed tests"/]
+  n_testRules["Tests keep the rules?"]
+  n_reachedTarget{"Target met?"}
+  n_optimized(["Optimized · success"])
+  n_shortOfTarget(["Faster, short of target · partial"])
+  n_reviewStopped(["Stopped at review · partial"])
+  n_notGreen(["Tests failing before · failed"])
+  n_noBench(["No consistent benchmark · failed"])
+  n_benchRejected(["Benchmark rejected · partial"])
+  n_noBigSink(["Nothing big to optimize · partial"])
+  n_planRejected(["Plan rejected · partial"])
+  n_noGain(["No measurable gain · failed"])
+  n_gaveUp(["Gave up · failed"])
+  n_baselinePhase[["Green baseline · 2 steps"]]
+  n_benchPhase[["Benchmark · 9 steps"]]
+  n_detectPhase[["Detect · 4 steps"]]
+  n_solvePhase[["Plan the solution · 2 steps"]]
+  n_editPhase[["Edit and verify · 20 steps"]]
+  n_checkPhase[["Check · 11 steps"]]
+  n_prReviewPhase[["PR review · 12 steps"]]
+  n_start --> n_baselinePhase
+  n_baselinePhase --> n_benchPhase
+  n_baselinePhase --> n_notGreen
+  n_benchPhase --> n_noBench
+  n_benchPhase --> n_benchRejected
+  n_benchPhase --> n_detectPhase
+  n_detectPhase --> n_solvePhase
+  n_detectPhase --> n_prReviewPhase
+  n_detectPhase --> n_noBigSink
+  n_solvePhase --> n_editPhase
+  n_solvePhase --> n_planRejected
+  n_editPhase --> n_testRulesDue
+  n_testRulesDue -->|"yes"| n_scanTests
+  n_testRulesDue -.->|"no"| n_editPhase
+  n_scanTests --> n_testRules
+  n_testRules -.-> n_editPhase
+  n_editPhase --> n_checkPhase
+  n_editPhase --> n_gaveUp
+  n_editPhase --> n_prReviewPhase
+  n_editPhase -.-> n_detectPhase
+  n_checkPhase -.-> n_editPhase
+  n_checkPhase --> n_noGain
+  n_checkPhase --> n_prReviewPhase
+  n_checkPhase -.-> n_detectPhase
+  n_prReviewPhase --> n_reachedTarget
+  n_prReviewPhase -.-> n_editPhase
+  n_prReviewPhase --> n_reviewStopped
+  n_reachedTarget -->|"yes"| n_optimized
+  n_reachedTarget -->|"no"| n_shortOfTarget
+```
+
+| Phase | What it does | Steps |
+| --- | --- | --- |
+| Green baseline | Tests must pass before anything changes | Run tests first → Green? |
+| Benchmark | Repeatable, quick, representative, responsive: measured by the engine | Set up the benchmark → Measure the baseline → Consistent? → Not usable → Try another? → Lock the benchmark → Approve benchmark → Start round 1 → Snapshot workspace |
+| Detect | Where the time goes, top-down: system, algorithmic, micro | Gather data → Detect the sink → Big enough? → Gains to keep? |
+| Plan the solution | At the level the problem was found, with its trade-offs | Plan the solution → Approve plan |
+| Edit and verify | Edit; the engine diffs and runs the tests; failures are triaged | Edit → Capture diff → Anything new? → No progress → Run tests → Lint? → No lint run → Run lint → Count attempt → Tests pass? → Attempts left? → Triage failure → Environment? → Run the tests again? → Run again → The reviewed patch? → Back to the reviewed patch → Diagnosis wrong? → Diagnose again? → Back to diagnosis |
+| Check | The engine plays the untouched benchmark again | Benchmark untouched? → Same benchmark? → Benchmark changed → Measure → Faster? → No gain → Attempts left? → Record the gain → Target met? → Another round? → Next round |
+| PR review | Review the change; blocking comments go back to editing until approved | Lenses not played yet? → Brief the pillar lenses → Lenses to play? → Look through each pillar → Check citations → Record what the lenses found → No lens to play → PR review → Approved? → Review again? → Back to editing → Accept despite review? |
+
+<!-- /flow:optimize -->
 
 ## implement
 

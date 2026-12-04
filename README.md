@@ -22,8 +22,8 @@ much the musicians may **improvise** is one knob, from 🎻 Classical (same song
 
 **Guides:** [how Symphony Studio works](docs/studio.md) (who keeps track, how lies and failures
 are caught, stopping and resuming) · [the maestro](docs/maestro.md) (a search engine for patterns,
-and its log) · [the algorithm flows](docs/patterns.md) (investigate, fix, refactor, implement,
-backlog, review, analyze; diagrams generated from the patterns by `npm run docs`).
+and its log) · [the algorithm flows](docs/patterns.md) (investigate, fix, refactor, optimize,
+implement, backlog, review, analyze; diagrams generated from the patterns by `npm run docs`).
 
 ## Core pillars
 
@@ -640,14 +640,14 @@ so you can check the URL. Then, in Copilot Studio:
 4. Paste [integrations/copilot-studio/instructions.md](integrations/copilot-studio/instructions.md)
    into the agent's instructions.
 
-Remote callers are read-only. Patterns that edit files and run tests (fix, refactor, implement) are refused,
+Remote callers are read-only. Patterns that edit files and run tests (fix, refactor, optimize, implement) are refused,
 and other executor steps (investigate's experiments) play with read-only permissions. To allow
 edits on the host, set `SYMPHONY_ALLOW_EDITS=1`. Symphony's own server is never offered to its AI
 steps, so pipelines don't nest.
 
-## Fix, refactor and implement
+## Fix, refactor, optimize and implement
 
-All three end with the same shared **edit and verify** phase
+All four end with the same shared **edit and verify** phase
 (`src/patterns/phases/editVerify.ts`): the executor edits; the **engine** captures the diff
 (`git.diff`) and runs the tests, and the lint command if you give one (`tests.run`). "Tests
 passed" is a fact, never the AI's report. The test command is a run input (`testCommand`) or the
@@ -667,6 +667,13 @@ hash identically. A failure is triaged before retrying:
 - **refactor** = a green baseline + a plan + edit and verify. It will not start on red tests;
   the plan lists the behaviour that must not change and the tests that prove it; bugs noticed on
   the way go to `noticedBugs` instead of being fixed (that would change behaviour).
+- **optimize** = a green baseline + a **benchmark the engine plays** (`bench.run`: a warm-up,
+  then the median of `benchRuns` runs; too noisy is sent back) that you approve and that is then
+  locked + top-down **detection** (system, then algorithmic, then micro; a sink under
+  `minSinkShare` % is left alone) + a plan **at the same level** that names its trade-offs (such
+  as accuracy) + edit and verify + **re-measure**. A change that is not faster by `minGain` goes
+  back to editing; rounds repeat until `targetValue` is met, up to `maxRounds`. See
+  [docs/patterns.md](docs/patterns.md#optimize).
 - **implement** = a green baseline + competing approaches (including "it already exists") +
   evidence from the code + a **design with acceptance criteria** and the tests that will prove
   them, which the skeptic attacks and you approve + **tests first** (below) + edit and verify (a
