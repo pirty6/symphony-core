@@ -154,6 +154,7 @@ describe('sources.catalog', () => {
       'paths.resolve',
       'sources.catalog',
       'tests.run',
+      'bench.run',
       'files.read',
       'git.pr',
       'git.diff',

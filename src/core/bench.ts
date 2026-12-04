@@ -25,7 +25,9 @@ export function metricFrom(output: string, pattern: string): number | undefined 
   try {
     re = new RegExp(pattern, 'g');
   } catch (e) {
-    throw new Error(`metric is not a valid regular expression: ${(e as Error).message}`);
+    throw new Error(`metric is not a valid regular expression: ${(e as Error).message}`, {
+      cause: e,
+    });
   }
   const last = [...output.matchAll(re)].at(-1);
   const text = last?.[1] ?? last?.[0];
@@ -42,7 +44,7 @@ const round = (n: number, places: number): number => Number(n.toFixed(places));
 
 export function summarize(samples: readonly number[]): BenchSummary {
   if (samples.length === 0) throw new Error('summarize needs at least one sample');
-  const sorted = [...samples].sort((a, b) => a - b);
+  const sorted = samples.toSorted((a, b) => a - b);
   const value = median(sorted);
   const range = sorted.at(-1)! - sorted[0]!;
   const spread = value === 0 ? (range === 0 ? 0 : NO_MEDIAN_SPREAD) : range / Math.abs(value);

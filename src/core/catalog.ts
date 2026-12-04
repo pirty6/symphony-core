@@ -15,6 +15,7 @@ export const TOOL_OUTPUTS: Readonly<Record<string, readonly string[]>> = {
   'paths.resolve': ['files', 'reasons', 'unmatched', 'over'],
   'sources.catalog': ['names', 'descriptions'],
   'tests.run': ['passed', 'output', 'command'],
+  'bench.run': ['passed', 'value', 'values', 'spread', 'output', 'command'],
   'git.diff': ['diff', 'hash', 'files'],
   'git.pr': ['number', 'base', 'files', 'paths', 'error'],
   'diff.scan': ['diff', 'smells', 'masking', 'error'],

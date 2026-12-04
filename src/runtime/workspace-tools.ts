@@ -4,6 +4,7 @@
  * facts, not an AI's report. Commands come from the run inputs or the
  * project's own test script, never from the AI.
  */
+import { metricFrom, summarize } from '../core/bench.js';
 import { filesOf, scanDiff, TEST_FILE } from '../core/diffscan.js';
 import { addedTestBreaks, lensLeads } from '../core/lensscan.js';
 import { CODE_PILLARS, lensBrief } from '../core/pillars.js';
@@ -106,16 +107,32 @@ function killTree(pid: number | undefined): void {
  * error. On timeout or stop the whole process tree is killed: killing only the
  * shell would leave the test processes running (and holding the workspace).
  */
-export function runCommand(
+export async function runCommand(
   command: string,
   ctx: ToolContext,
   timeoutMs = TEST_TIMEOUT_MS,
 ): Promise<CommandResult> {
+  const run = await execute(command, ctx, timeoutMs);
+  const output = normalizeOutput(run.raw, ctx.workspace);
+  if (!run.failure) return { passed: true, output, command };
+  return { passed: false, output: `${run.failure}\n${output}`.trim(), command };
+}
+
+type Execution = {
+  /** Why it failed (exit code, timeout, could not start); empty when it succeeded. */
+  readonly failure: string;
+  /** Its output as printed: durations and all, which a benchmark may be measuring. */
+  readonly raw: string;
+  readonly elapsedMs: number;
+};
+
+function execute(command: string, ctx: ToolContext, timeoutMs: number): Promise<Execution> {
   return new Promise((resolve, reject) => {
     if (ctx.signal.aborted) {
       reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
       return;
     }
+    const started = performance.now();
     const child = spawn(command, {
       cwd: ctx.workspace,
       shell: true,
@@ -147,21 +164,125 @@ export function runCommand(
         reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
         return;
       }
-      const output = normalizeOutput(out, ctx.workspace);
-      if (!timedOut && !error && code === 0) {
-        resolve({ passed: true, output, command });
-        return;
-      }
-      const why = timedOut
+      const elapsedMs = performance.now() - started;
+      const failure = timedOut
         ? `timed out after ${Math.round(timeoutMs / 1000)}s`
         : error
           ? `could not run: ${error.message}`
-          : `exit code ${String(code ?? '?')}`;
-      resolve({ passed: false, output: `${why}\n${output}`.trim(), command });
+          : code === 0
+            ? ''
+            : `exit code ${String(code ?? '?')}`;
+      resolve({ failure, raw: out, elapsedMs });
     };
     child.on('error', (e) => done(null, e));
     child.on('close', (code) => done(code));
   });
+}
+
+/** Measured runs a benchmark plays by default: enough for a median, quick enough for a loop. */
+const BENCH_RUNS = 5;
+/** Unmeasured runs first: caches, JIT and disk warm up before anything counts. */
+const BENCH_WARMUP = 1;
+const MAX_BENCH_RUNS = 20;
+/** Default time one benchmark run may take: a good benchmark takes about a minute at most. */
+export const BENCH_TIMEOUT_MS = 2 * 60_000;
+
+export type BenchResult = {
+  readonly passed: boolean;
+  readonly value: number;
+  readonly values: readonly number[];
+  readonly spread: number;
+  readonly output: string;
+  readonly command: string;
+};
+
+type BenchPlan = {
+  readonly command: string;
+  /** Regular expression for the measured number; empty measures wall-clock milliseconds. */
+  readonly metric: string;
+  readonly runs: number;
+  readonly warmup: number;
+  readonly timeoutMs: number;
+};
+
+const runCount = (value: unknown, fallback: number, min: number): number =>
+  typeof value === 'number' && Number.isInteger(value)
+    ? Math.min(Math.max(value, min), MAX_BENCH_RUNS)
+    : fallback;
+
+function benchPlan(args: Readonly<Record<string, unknown>>): BenchPlan {
+  return {
+    command: typeof args.command === 'string' ? args.command.trim() : '',
+    metric: typeof args.metric === 'string' ? args.metric.trim() : '',
+    runs: runCount(args.runs, BENCH_RUNS, 1),
+    warmup: runCount(args.warmup, BENCH_WARMUP, 0),
+    timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : BENCH_TIMEOUT_MS,
+  };
+}
+
+const benchFailed = (command: string, output: string): BenchResult => ({
+  passed: false,
+  value: 0,
+  values: [],
+  spread: 0,
+  output,
+  command,
+});
+
+/** Why the metric cannot be measured at all (a broken pattern), or empty. */
+function metricProblem(metric: string): string {
+  try {
+    metricFrom('', metric);
+    return '';
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+const sampleOf = (run: Execution, metric: string): number | undefined =>
+  metric ? metricFrom(run.raw, metric) : Number(run.elapsedMs.toFixed(1));
+
+/**
+ * Play a benchmark: the warm-up runs, then the measured runs, one after the other. Each
+ * measures the number `metric` finds in its output, or its wall-clock milliseconds. A
+ * failed run, or one that does not print the metric, fails the benchmark: a median of
+ * the runs that happened to work would mislead.
+ */
+export async function runBenchmark(
+  args: Readonly<Record<string, unknown>>,
+  ctx: ToolContext,
+): Promise<BenchResult> {
+  const plan = benchPlan(args);
+  if (ctx.runsCode === false)
+    return benchFailed(plan.command, 'not run: remote callers do not run commands here');
+  if (!plan.command) return benchFailed('', 'no benchmark command: set benchCommand');
+  const problem = metricProblem(plan.metric);
+  if (problem) return benchFailed(plan.command, problem);
+  const samples: number[] = [];
+  let output = '';
+  for (let i = 0; i < plan.warmup + plan.runs; i++) {
+    const run = await execute(plan.command, ctx, plan.timeoutMs);
+    output = normalizeOutput(run.raw, ctx.workspace);
+    const label = i < plan.warmup ? `warm-up ${i + 1}` : `run ${i - plan.warmup + 1}`;
+    if (run.failure) return benchFailed(plan.command, `${label}: ${run.failure}\n${output}`.trim());
+    const sample = sampleOf(run, plan.metric);
+    if (sample === undefined)
+      return benchFailed(
+        plan.command,
+        `${label}: the output has no match for the metric /${plan.metric}/\n${output}`.trim(),
+      );
+    if (i >= plan.warmup) samples.push(sample);
+  }
+  const { value, values, spread } = summarize(samples);
+  const summary = `${plan.runs} runs: median ${value}, spread ${Math.round(spread * 100)}%`;
+  return {
+    passed: true,
+    value,
+    values,
+    spread,
+    output: `${summary}\n${output}`.trim(),
+    command: plan.command,
+  };
 }
 
 export type WorkspaceDiff = {
@@ -401,6 +522,13 @@ export function workspaceTools(): ToolSpec[] {
         if (key) remember(key, result);
         return result;
       },
+    },
+    {
+      name: 'bench.run',
+      description:
+        'Play a benchmark command in the workspace: warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((max - min) / median), output, command }.',
+      outputs: ['passed', 'value', 'values', 'spread', 'output', 'command'],
+      run: runBenchmark,
     },
     {
       name: 'files.read',

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -133,6 +133,75 @@ setInterval(() => {}, 1000);`,
     ).toMatchObject({
       passed: true,
     });
+  });
+});
+
+/** A benchmark that prints the next frame time from `frames` on each run: 0 is the warm-up. */
+function frameBench(frames: readonly (number | string)[]): string {
+  const d = dir();
+  writeFileSync(
+    join(d, 'bench.js'),
+    `const fs = require('node:fs');
+const n = fs.existsSync('n') ? Number(fs.readFileSync('n', 'utf8')) : 0;
+fs.writeFileSync('n', String(n + 1));
+const frame = ${JSON.stringify(frames)}[n];
+if (frame === 'crash') process.exit(2);
+console.log(frame === 'silent' ? 'no metric here' : 'frame: ' + frame + ' ms');`,
+  );
+  return d;
+}
+
+const FRAME = 'frame: ([\\d.]+) ms';
+
+describe('bench.run', () => {
+  it('leaves out the warm-up and reports the median of the measured runs', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'node bench.js', metric: FRAME, runs: 3 },
+      ctx(frameBench([100, 10, 12, 11])),
+    );
+    expect(r).toMatchObject({ passed: true, value: 11, values: [10, 12, 11], spread: 0.1818 });
+    expect(r.output).toMatch(/^3 runs: median 11, spread 18%/);
+  });
+
+  it('fails the benchmark when one run fails, naming the run', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'node bench.js', metric: FRAME, runs: 3 },
+      ctx(frameBench([100, 10, 'crash', 11])),
+    );
+    expect(r).toMatchObject({ passed: false, values: [] });
+    expect(r.output).toMatch(/^run 2: exit code 2/);
+  });
+
+  it('fails the benchmark when a run does not print the metric', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'node bench.js', metric: FRAME, runs: 2 },
+      ctx(frameBench([100, 'silent', 11])),
+    );
+    expect(r.passed).toBe(false);
+    expect(r.output).toMatch(/^run 1: the output has no match for the metric/);
+  });
+
+  it('runs nothing with a broken metric pattern', async () => {
+    const d = frameBench([1]);
+    const r = await tool('bench.run').run({ command: 'node bench.js', metric: '(' }, ctx(d));
+    expect(r).toMatchObject({ passed: false, output: expect.stringMatching(/not a valid/) });
+    expect(existsSync(join(d, 'n'))).toBe(false);
+  });
+
+  it('measures wall-clock milliseconds when no metric is set', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'node -e "0"', runs: 2, warmup: 0 },
+      ctx(dir()),
+    );
+    expect(r).toMatchObject({ passed: true, values: [expect.any(Number), expect.any(Number)] });
+  });
+
+  it('runs nothing for a remote caller', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'node -e "0"' },
+      { ...ctx(dir()), runsCode: false },
+    );
+    expect(r).toMatchObject({ passed: false, output: expect.stringMatching(/^not run: remote/) });
   });
 });
 
