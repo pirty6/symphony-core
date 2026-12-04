@@ -239,6 +239,8 @@ function metricProblem(metric: string): string {
   }
 }
 
+const percent = (share: number): string => `${Math.round(share * 100)}%`;
+
 const sampleOf = (run: Execution, metric: string): number | undefined =>
   metric ? metricFrom(run.raw, metric) : Number(run.elapsedMs.toFixed(1));
 
@@ -273,8 +275,8 @@ export async function runBenchmark(
       );
     if (i >= plan.warmup) samples.push(sample);
   }
-  const { value, values, spread } = summarize(samples);
-  const summary = `${plan.runs} runs: median ${value}, spread ${Math.round(spread * 100)}%`;
+  const { value, values, spread, range } = summarize(samples);
+  const summary = `${plan.runs} runs: median ${value}, spread ${percent(spread)} (middle half), range ${percent(range)}`;
   return {
     passed: true,
     value,
@@ -526,7 +528,7 @@ export function workspaceTools(): ToolSpec[] {
     {
       name: 'bench.run',
       description:
-        'Play a benchmark command in the workspace: warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((max - min) / median), output, command }.',
+        'Play a benchmark command in the workspace: warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
       outputs: ['passed', 'value', 'values', 'spread', 'output', 'command'],
       run: runBenchmark,
     },

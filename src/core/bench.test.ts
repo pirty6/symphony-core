@@ -29,8 +29,22 @@ describe('summarize', () => {
     expect(summarize([10, 12, 14, 16]).value).toBe(13);
   });
 
-  it('reports the spread relative to the median', () => {
-    expect(summarize([9, 10, 11]).spread).toBe(0.2);
+  it('reports the spread of the middle half of the runs relative to the median', () => {
+    expect(summarize([8, 9, 10, 11, 12]).spread).toBe(0.2);
+  });
+
+  // Measured on a busy laptop (the fibonacci(40) trial): four steady runs and one slow one.
+  it('does not let one outlier make a steady benchmark look noisy', () => {
+    expect(summarize([231.247, 189.949, 188.387, 195.741, 183.204]).spread).toBe(0.0387);
+  });
+
+  // The same trial's first design: the runs themselves were all over the place.
+  it('still calls runs that vary throughout noisy', () => {
+    expect(summarize([361.96, 323.647, 204.699, 304.754, 485.195]).spread).toBe(0.1768);
+  });
+
+  it('keeps the full range, outliers included, for the record', () => {
+    expect(summarize([231.247, 189.949, 188.387, 195.741, 183.204]).range).toBe(0.2529);
   });
 
   it('keeps the samples in the order they ran', () => {

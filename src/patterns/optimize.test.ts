@@ -69,7 +69,9 @@ describe('optimize', () => {
     expect(r.state.outcome).toBe('failed');
     expect(end).toBe('noBench');
     expect(ran('designBench')).toBe(2);
-    expect(state.benchProblem).toBe('the runs differ by 0.3 of the median, more than 0.1');
+    expect(state.benchProblem).toBe(
+      'the middle half of the runs differ by 0.3 of the median, more than 0.1',
+    );
     expect(ran('approveBench')).toBe(0);
   });
 

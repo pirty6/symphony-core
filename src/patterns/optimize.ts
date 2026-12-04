@@ -175,7 +175,8 @@ export const optimize: Pattern = {
         name: 'maxSpread',
         type: 'number',
         initial: 0.1,
-        description: 'Most the runs may differ, as a share of the median: a consistent benchmark',
+        description:
+          'Most the middle half of the runs may differ, as a share of the median: a consistent benchmark',
       },
       {
         name: 'minGain',
@@ -410,7 +411,7 @@ export const optimize: Pattern = {
         { field: 'benchDesigns', expr: 'benchDesigns + 1' },
         {
           field: 'benchProblem',
-          expr: 'if(benchPassed, "the runs differ by " + text(benchSpread) + " of the median, more than " + text(maxSpread), "the benchmark failed: " + benchOutput)',
+          expr: 'if(benchPassed, "the middle half of the runs differ by " + text(benchSpread) + " of the median, more than " + text(maxSpread), "the benchmark failed: " + benchOutput)',
         },
       ],
     },
