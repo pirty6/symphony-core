@@ -276,6 +276,22 @@ export function improves(a: TrialScore, b: TrialScore, noise: Noise = {}): boole
   return better.length > 0 && worse.length === 0;
 }
 
+/**
+ * Whether a candidate part way through its rounds can no longer match the incumbent on
+ * correctness, security or good practices, whatever its remaining rounds do: its other rounds
+ * need not be played. A certainty, not a guess: a candidate that could still tie plays on.
+ */
+export function cannotMatch(partial: TrialOutcome, rounds: number, incumbent: TrialScore): boolean {
+  const left = rounds - partial.rounds;
+  const bestSolved = (partial.solved * partial.rounds + left) / rounds;
+  const atLeast = (perRound: number) => (perRound * partial.rounds) / rounds;
+  return (
+    bestSolved < incumbent.solved - EPSILON ||
+    atLeast(partial.outOfScope) > incumbent.outOfScope + EPSILON ||
+    atLeast(partial.lensFindings) > incumbent.lensFindings + EPSILON
+  );
+}
+
 /** The incumbent, replaced in turn by each option that improves on what holds the place. */
 const best = (trials: readonly Trial[], noise: Noise): Trial =>
   trials.reduce((winner, t) =>

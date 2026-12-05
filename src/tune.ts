@@ -26,7 +26,7 @@ import {
 } from './core/model-profiles.js';
 import { parseProfile } from './core/profile-data.js';
 import type { ServerCheck } from './core/server-checks.js';
-import { outcomeOf, type PlayedRound } from './core/trial-outcome.js';
+import type { PlayedRound } from './core/trial-outcome.js';
 import {
   dimensionsFor,
   PILLAR_MEASURES,
@@ -34,7 +34,6 @@ import {
   weigh,
   type Candidate,
   type Trial,
-  type TrialOutcome,
 } from './core/tuning.js';
 import { envConfig, makeProvider } from './runtime/factory.js';
 import { startLedger } from './runtime/model-ledger.js';
@@ -130,37 +129,34 @@ function startOf(t: Target, checks: readonly ServerCheck[]): Candidate {
   };
 }
 
-async function roundsIn(
-  dir: string,
-  results: readonly {
+/** One round as the tuner weighs it: the check's verdict and measures, and the saved run. */
+async function roundOf(
+  runsDir: string,
+  result: {
     pass: boolean;
     measures?: Readonly<Record<string, number>>;
     recordSize?: { run: number };
-  }[],
-): Promise<PlayedRound[]> {
-  return Promise.all(
-    results.map(async (r, i) => {
-      const saved = await loadRun(join(dir, `${CALIBRATION_TASK.id}-${i + 1}.json`)).catch(
-        () => undefined,
-      );
-      return {
-        pass: r.pass,
-        ...(r.measures ? { measures: r.measures } : {}),
-        ...(r.recordSize ? { recordChars: r.recordSize.run } : {}),
-        ...(saved ? { run: saved.run } : {}),
-      };
-    }),
+  },
+): Promise<PlayedRound> {
+  const saved = await loadRun(join(runsDir, `${CALIBRATION_TASK.id}-1.json`)).catch(
+    () => undefined,
   );
+  return {
+    pass: result.pass,
+    ...(result.measures ? { measures: result.measures } : {}),
+    ...(result.recordSize ? { recordChars: result.recordSize.run } : {}),
+    ...(saved ? { run: saved.run } : {}),
+  };
 }
 
-/** One candidate's rounds, each through the real provider, with the candidate's own profile. */
-async function playCandidate(
+/** One round of one candidate, through the real provider with the candidate's own profile. */
+async function playRound(
   t: Target,
-  rounds: number,
   dir: string,
   c: Candidate,
   index: number,
-): Promise<TrialOutcome> {
+  round: number,
+): Promise<PlayedRound> {
   const tag = `${t.name}:t${index}`;
   const ledger = t.local
     ? await startLedger({
@@ -176,14 +172,13 @@ async function playCandidate(
     SYMPHONY_PROFILES_DIR: '',
     ...(ledger ? { SYMPHONY_MODEL_URL: ledger.url, SYMPHONY_MODEL_ID: t.model } : {}),
   };
-  const runsDir = join(dir, `t${index}`);
+  const runsDir = join(dir, `t${index}`, `r${round}`);
   try {
     const report = await runEval({
       tasks: [CALIBRATION_TASK],
       library: [calibrate],
       providerName: t.local ? 'local' : 'copilot',
       repoRoot: process.cwd(),
-      repeat: rounds,
       runsDir,
       provider: (workspace, pattern) =>
         makeProvider({
@@ -196,7 +191,7 @@ async function playCandidate(
           modelProfile: tag,
         }),
     });
-    return outcomeOf(await roundsIn(runsDir, report.results));
+    return await roundOf(runsDir, report.results[0]!);
   } finally {
     await ledger?.close();
   }
@@ -291,7 +286,8 @@ async function propose(args: readonly string[]): Promise<void> {
     budgetMs: budget * 60_000,
     measureNoise: true,
     now: Date.now,
-    play: (c, i) => playCandidate(t, rounds, dir, c, i),
+    rounds,
+    playRound: (c, i, round) => playRound(t, dir, c, i, round),
     onTrial: (trial) => console.log(describeTrial(trial, false)),
   });
   if (!result.best) throw new Error('no candidate finished');

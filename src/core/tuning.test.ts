@@ -5,6 +5,7 @@ import {
   agreement,
   applyPatch,
   dimensionsFor,
+  cannotMatch,
   improves,
   noiseBetween,
   searchStep,
@@ -107,6 +108,27 @@ describe('dimensionsFor', () => {
 describe('agreement', () => {
   it('averages, per step, the rounds that agree with its most common result', () => {
     expect(agreement({ pick: ['x', 'x', 'y'], name: ['z', 'z'] })).toBeCloseTo((2 / 3 + 1) / 2);
+  });
+});
+
+describe('cannotMatch', () => {
+  const firstRound = (solved: number, outOfScope = 0) => ({
+    ...trial(START, 2).outcome,
+    rounds: 1,
+    solved,
+    outOfScope,
+  });
+
+  it('gives up on a candidate whose wrong round means it cannot solve as many', () => {
+    expect(cannotMatch(firstRound(0), 2, score({ solved: 1 }))).toBe(true);
+  });
+
+  it('plays on when its remaining rounds could still tie', () => {
+    expect(cannotMatch(firstRound(0), 2, score({ solved: 0.5 }))).toBe(false);
+  });
+
+  it('gives up on a candidate whose edit left its scope where the incumbent stayed in it', () => {
+    expect(cannotMatch(firstRound(1, 1), 2, score({ outOfScope: 0 }))).toBe(true);
   });
 });
 

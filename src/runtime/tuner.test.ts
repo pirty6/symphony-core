@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelProfile } from '../core/model-profiles.js';
-import type { Dimension, TrialOutcome } from '../core/tuning.js';
+import type { Dimension } from '../core/tuning.js';
 import { tune } from './tuner.js';
 
 const START = {
@@ -20,25 +20,17 @@ const ENDING: Dimension = {
   options: [{ label: 'result', patch: { session: { endAt: 'result' } } }],
 };
 
-const OUTCOME: TrialOutcome = {
-  rounds: 1,
-  solved: 1,
-  answers: [],
-  results: {},
-  replayed: 1,
-  outOfScope: 0,
-  lensFindings: 0,
-  recordChars: 1,
-};
-
-/** A clock that each candidate's play moves on by `minutes`. */
+/** A clock that each round moves on by `minutes`; rounds of candidates labelled `wrong` fail. */
 function playing(minutes: number) {
   let now = 0;
+  const played: string[] = [];
   return {
     now: () => now,
-    play: async () => {
+    played,
+    playRound: async (c: { label: string }, _index: number, round: number) => {
       now += minutes * 60_000;
-      return OUTCOME;
+      played.push(`${c.label} #${round}`);
+      return { pass: !c.label.includes('symphony-only') };
     },
   };
 }
@@ -49,6 +41,7 @@ describe('tune', () => {
       start: START,
       dimensions: [PREAMBLE, ENDING],
       budgetMs: 60 * 60_000,
+      rounds: 1,
       ...playing(5),
     });
     expect([result.stopped, result.trials.length]).toEqual(['decided', 3]);
@@ -59,6 +52,7 @@ describe('tune', () => {
       start: START,
       dimensions: [PREAMBLE, ENDING],
       budgetMs: 25 * 60_000,
+      rounds: 1,
       ...playing(12),
     });
     expect([result.stopped, result.trials.length, result.best?.label]).toEqual([
@@ -73,6 +67,7 @@ describe('tune', () => {
       start: START,
       dimensions: [PREAMBLE],
       budgetMs: 60 * 60_000,
+      rounds: 1,
       measureNoise: true,
       ...playing(5),
     });
@@ -80,6 +75,23 @@ describe('tune', () => {
       'start, again',
       2,
       1,
+    ]);
+  });
+
+  it('stops a candidate after the round that means it can no longer match', async () => {
+    const clock = playing(5);
+    await tune({
+      start: START,
+      dimensions: [PREAMBLE],
+      budgetMs: 60 * 60_000,
+      rounds: 3,
+      ...clock,
+    });
+    expect(clock.played).toEqual([
+      'start #1',
+      'start #2',
+      'start #3',
+      'start, preamble=symphony-only #1',
     ]);
   });
 });
