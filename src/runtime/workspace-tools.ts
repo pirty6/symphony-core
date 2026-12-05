@@ -15,6 +15,7 @@ import {
 import { filesOf, scanDiff, TEST_FILE } from '../core/diffscan.js';
 import { addedTestBreaks, lensLeads } from '../core/lensscan.js';
 import { CODE_PILLARS, lensBrief } from '../core/pillars.js';
+import { keepFiles, restoreFiles } from './bench-lock.js';
 import { checkCitations } from './evidence.js';
 import {
   describeHost,
@@ -721,6 +722,27 @@ export function workspaceTools(): ToolSpec[] {
         'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `build` runs first, untimed, on the same machine; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), resolution (the last digit the metric was printed to), output, command }.',
       outputs: ['passed', 'value', 'values', 'spread', 'resolution', 'output', 'command'],
       run: runBenchmark,
+    },
+    {
+      name: 'bench.lock',
+      description:
+        'Lock the benchmark files in `paths`: { hash (as git.diff of those paths), kept (each file as "<blob> <path>", its content stored in the repository objects; nothing committed) }.',
+      outputs: ['hash', 'kept'],
+      run: async (args, ctx) => {
+        const paths = stringList(args.paths);
+        const [{ hash }, kept] = await Promise.all([
+          workspaceDiff(ctx, paths),
+          keepFiles(ctx, paths),
+        ]);
+        return { hash, kept };
+      },
+    },
+    {
+      name: 'bench.restore',
+      description:
+        'Put the files bench.lock `kept` back as they were locked (paths inside the workspace only): { restored }.',
+      outputs: ['restored'],
+      run: async (args, ctx) => ({ restored: await restoreFiles(ctx, stringList(args.kept)) }),
     },
     {
       name: 'bench.profile',

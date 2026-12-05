@@ -192,12 +192,23 @@ describe('optimize', () => {
     );
   });
 
-  it('does not measure an edit that changed the benchmark', () => {
+  // The fibonacci trial: asked to restore the benchmark an edit had changed, the AI did not.
+  it('puts back a benchmark the edit changed, then measures the edit without another attempt', () => {
+    const { ran, end } = play({
+      tools: { checkBench: () => ({ diff: '', hash: 'edited', files: [] }) },
+    });
+    expect(end).toBe('optimized');
+    expect(ran('restoreBench')).toBe(1);
+    expect(ran('apply')).toBe(1);
+  });
+
+  it('does not measure a benchmark it could not put back', () => {
     let n = 0;
     const { ran, end } = play({
       tools: {
         captureDiff: freshEdits(),
         checkBench: () => ({ diff: '', hash: ['edited', 'bench'][n++] ?? 'bench', files: [] }),
+        recheckBench: () => ({ diff: '', hash: 'still-edited', files: [] }),
       },
     });
     expect(end).toBe('optimized');

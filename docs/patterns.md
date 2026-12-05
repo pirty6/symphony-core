@@ -558,7 +558,9 @@ are still the oracle for behaviour.
    end at reboot. That machine only measures: the copy has no `.git`, and the benchmark runs with no GitHub
    credentials (tokens, ssh agent, `gh` login, a codespace's credential helper) and with every
    `git push` rewritten to a URL that cannot be reached.
-   **👤 Approve** the benchmark and its metric. Its files are then locked: an edit that touches them is not measured.
+   **👤 Approve** the benchmark and its metric. Its files are then locked: the engine keeps them as
+   approved, and if an edit changes them it puts them back itself before measuring. The review is
+   told they are not part of the edit.
 3. **Detect, top-down.** The engine profiles where it measures. It first lists the profilers on
    the benchmark machine (and whether `perf` is open to the run there). A read-only assessor
    writes `profileCommands`. The engine builds, then runs them on that machine under the same
@@ -604,7 +606,7 @@ flowchart TD
   n_detectPhase[["Detect · 6 steps"]]
   n_solvePhase[["Plan the solution · 2 steps"]]
   n_editPhase[["Edit and verify · 20 steps"]]
-  n_checkPhase[["Check · 11 steps"]]
+  n_checkPhase[["Check · 14 steps"]]
   n_prReviewPhase[["PR review · 12 steps"]]
   n_start --> n_baselinePhase
   n_baselinePhase --> n_benchPhase
@@ -644,7 +646,7 @@ flowchart TD
 | Detect | Where the time goes, top-down: system, algorithmic, micro | Which profilers? → Plan the profile → Profile → Detect the sink → Big enough? → Gains to keep? |
 | Plan the solution | At the level the problem was found, with its trade-offs | Plan the solution → Approve plan |
 | Edit and verify | Edit; the engine diffs and runs the tests; failures are triaged | Edit → Capture diff → Anything new? → No progress → Run tests → Lint? → No lint run → Run lint → Count attempt → Tests pass? → Attempts left? → Triage failure → Environment? → Run the tests again? → Run again → The reviewed patch? → Back to the reviewed patch → Diagnosis wrong? → Diagnose again? → Back to diagnosis |
-| Check | The engine plays the untouched benchmark again | Benchmark untouched? → Same benchmark? → Benchmark changed → Measure → Faster? → No gain → Attempts left? → Record the gain → Target met? → Another round? → Next round |
+| Check | The engine plays the untouched benchmark again | Benchmark untouched? → Same benchmark? → Put the benchmark back → Benchmark back? → As approved? → Benchmark changed → Measure → Faster? → No gain → Attempts left? → Record the gain → Target met? → Another round? → Next round |
 | PR review | Review the change; blocking comments go back to editing until approved | Lenses not played yet? → Brief the pillar lenses → Lenses to play? → Look through each pillar → Check citations → Record what the lenses found → No lens to play → PR review → Approved? → Review again? → Back to editing → Accept despite review? |
 
 <!-- /flow:optimize -->

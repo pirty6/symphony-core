@@ -17,6 +17,8 @@ export const TOOL_OUTPUTS: Readonly<Record<string, readonly string[]>> = {
   'tests.run': ['passed', 'output', 'command'],
   'bench.run': ['passed', 'value', 'values', 'spread', 'resolution', 'output', 'command'],
   'bench.profile': ['passed', 'tools', 'output'],
+  'bench.lock': ['hash', 'kept'],
+  'bench.restore': ['restored'],
   'git.diff': ['diff', 'hash', 'files'],
   'git.pr': ['number', 'base', 'files', 'paths', 'error'],
   'diff.scan': ['diff', 'smells', 'masking', 'error'],

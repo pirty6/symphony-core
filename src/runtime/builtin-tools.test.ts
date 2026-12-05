@@ -155,6 +155,8 @@ describe('sources.catalog', () => {
       'sources.catalog',
       'tests.run',
       'bench.run',
+      'bench.lock',
+      'bench.restore',
       'bench.profile',
       'files.read',
       'git.pr',

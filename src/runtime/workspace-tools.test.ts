@@ -233,6 +233,41 @@ describe('bench.run', () => {
 });
 
 // git spawns: 0.2-0.6 s per test alone, over 5 s when the machine is loaded (seen locally and on CI).
+describe('bench.lock and bench.restore', () => {
+  /** A workspace with a benchmark the edit then changes, locked before it does. */
+  async function locked() {
+    const d = dir();
+    mkdirSync(join(d, 'bench'));
+    writeFileSync(join(d, 'bench', 'fib.c'), 'int sink;');
+    const lock = await tool('bench.lock').run({ paths: ['bench/fib.c'] }, ctx(d));
+    return { d, lock };
+  }
+
+  // The fibonacci trial: the edit put back an older benchmark, and the AI did not undo it.
+  it('puts a changed benchmark back as it was locked, with the same hash', async () => {
+    const { d, lock } = await locked();
+    writeFileSync(join(d, 'bench', 'fib.c'), 'int older;');
+    await tool('bench.restore').run({ kept: lock.kept }, ctx(d));
+    const after = await tool('git.diff').run({ paths: ['bench/fib.c'] }, ctx(d));
+    expect(after.hash).toBe(lock.hash);
+  });
+
+  it('puts back a benchmark file the edit removed', async () => {
+    const { d, lock } = await locked();
+    rmSync(join(d, 'bench'), { recursive: true });
+    await tool('bench.restore').run({ kept: lock.kept }, ctx(d));
+    expect(readFileSync(join(d, 'bench', 'fib.c'), 'utf8')).toBe('int sink;');
+  });
+
+  it('never writes outside the workspace', async () => {
+    const { d, lock } = await locked();
+    const blob = String((lock.kept as string[])[0]).split(' ')[0];
+    const r = await tool('bench.restore').run({ kept: [`${blob} ../escaped.c`] }, ctx(d));
+    expect(r.restored).toEqual([]);
+    expect(existsSync(join(d, '..', 'escaped.c'))).toBe(false);
+  });
+});
+
 describe('bench.profile', () => {
   it('builds first and keeps the numbers a profiler prints', async () => {
     const r = await tool('bench.profile').run(
