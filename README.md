@@ -123,6 +123,34 @@ SYMPHONY_MODEL_URL=http://127.0.0.1:8100/v1
 npm run ledger -- show --last 5          # what was sent and what came back; --full for every message
 ```
 
+**Model profiles: tuning one model without touching another.** Models differ in what they need:
+one finishes only with the agent SDK's preamble, another prefers short prompts. A profile
+(`src/core/model-profiles.ts`) shapes how a step is *delivered* to one model; the step's directive
+stays the same for every model. Each AI session resolves exactly one profile: the one named in
+`SYMPHONY_MODEL_PROFILE`, else the first whose `matches` fits the model id (and `local` where it
+runs), else the default for Copilot or for local models. The defaults set nothing, so Copilot
+models play as they always have. A profile holds only overrides; it is plain data, no AI rewrites
+a prompt, and each step's transcript records the profile and the prompt as actually sent, so a
+replay is exact.
+
+| Field | What it does |
+|---|---|
+| `prompt.system` | `sdk`: the SDK's preamble plus the step; `symphony-only`: the step alone |
+| `prompt.directive` | `brief`: send a step's author-written `brief` where it has one (never a cut of the directive) |
+| `prompt.maxChars` | a longer prompt is reported, never cut: that step needs a `brief` for this model |
+| `prompt.notes` | lines added for this model, to every step or to one role's steps |
+| `session.endOnSubmit` / `endAt` | end the session at a valid result (`result`: right after the call that made it) |
+| `sampling` | temperature, top_p, top_k: the ledger adds them where a request set none |
+| `server` | what a healthy server for the model needs, with why (shown, not enforced) |
+
+To try a variant, tag it: `SYMPHONY_MODEL_PROFILE=qwen3:brief`. Then compare what worked, per
+model and profile, from the saved runs: answers accepted (at the first try), rejected, stuck,
+prompt size, input tokens and time:
+
+```bash
+npm run ledger -- compare --since 2026-12-01      # --workspace NAME for one workspace's runs
+```
+
 **Someone else's Copilot.** A teammate who opens your studio from another computer chooses
 **AI → GitHub Copilot** and **Sign in with GitHub**: the studio shows a code, they enter it at
 github.com/login/device in their own browser, and from then on their runs use *their* Copilot
