@@ -94,4 +94,16 @@ describe('tune', () => {
       'start, preamble=symphony-only #1',
     ]);
   });
+
+  it('lets the start hold its place with the rounds of both its plays', async () => {
+    const result = await tune({
+      start: START,
+      dimensions: [],
+      budgetMs: 60 * 60_000,
+      rounds: 2,
+      measureNoise: true,
+      ...playing(5),
+    });
+    expect(result.best?.outcome.rounds).toBe(4);
+  });
 });

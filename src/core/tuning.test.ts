@@ -8,6 +8,7 @@ import {
   cannotMatch,
   improves,
   noiseBetween,
+  pooled,
   searchStep,
   type Candidate,
   type Dimension,
@@ -129,6 +130,14 @@ describe('cannotMatch', () => {
 
   it('gives up on a candidate whose edit left its scope where the incumbent stayed in it', () => {
     expect(cannotMatch(firstRound(1, 1), 2, score({ outOfScope: 0 }))).toBe(true);
+  });
+});
+
+describe('pooled', () => {
+  it('weighs each play of the same candidate by its rounds', () => {
+    const once = { ...trial(START, 2).outcome, rounds: 1, solved: 0, recordChars: 100 };
+    const twice = { ...trial(START, 2).outcome, rounds: 3, solved: 1, recordChars: 300 };
+    expect(pooled(once, twice)).toMatchObject({ rounds: 4, solved: 0.75, recordChars: 250 });
   });
 });
 

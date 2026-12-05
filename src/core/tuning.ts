@@ -135,6 +135,26 @@ export interface Trial extends Candidate {
   readonly outcome: TrialOutcome;
 }
 
+/** Two plays of the same candidate as one: every round of both, each measure weighted by its rounds. */
+export function pooled(a: TrialOutcome, b: TrialOutcome): TrialOutcome {
+  const rounds = a.rounds + b.rounds;
+  const weighted = (x: number, y: number) =>
+    rounds === 0 ? 0 : (x * a.rounds + y * b.rounds) / rounds;
+  const steps = [...new Set([...Object.keys(a.results), ...Object.keys(b.results)])];
+  return {
+    rounds,
+    solved: weighted(a.solved, b.solved),
+    answers: [...a.answers, ...b.answers],
+    results: Object.fromEntries(
+      steps.map((s) => [s, [...(a.results[s] ?? []), ...(b.results[s] ?? [])]]),
+    ),
+    replayed: weighted(a.replayed, b.replayed),
+    outOfScope: weighted(a.outOfScope, b.outOfScope),
+    lensFindings: weighted(a.lensFindings, b.lensFindings),
+    recordChars: weighted(a.recordChars, b.recordChars),
+  };
+}
+
 /** A profile as the provider plays it: unset settings at the values it uses for them. */
 const asPlayed = (p: ModelProfile) =>
   JSON.stringify(
