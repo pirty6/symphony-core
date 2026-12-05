@@ -201,7 +201,8 @@ export const repeatRequest = (model: string): ChatRequest => ({
   seed: REPEAT_SEED,
 });
 
-const canonical = (value: unknown): unknown =>
+/** A value with its object keys sorted, so the same data always reads the same. */
+export const canonical = (value: unknown): unknown =>
   Array.isArray(value)
     ? value.map(canonical)
     : typeof value === 'object' && value !== null
