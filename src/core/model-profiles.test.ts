@@ -43,16 +43,11 @@ describe('profileFor', () => {
 });
 
 describe('the built-in profiles', () => {
-  // What every Copilot step has always been sent: a profile change must not move it.
-  it('keep the default profile as Symphony has always played Copilot models', () => {
-    expect([DEFAULT_PROFILE.prompt, DEFAULT_PROFILE.session]).toEqual([
-      {
-        system: 'sdk',
-        directive: 'full',
-        headerInSystem: false,
-        notes: { all: [], assessor: [], executor: [] },
-      },
-      { endOnSubmit: false, deltaRepair: false, tools: 'sdk', effort: 'tier' },
+  // Profiles change only what they set: the built-in defaults set nothing, so they change nothing.
+  it('keep the default profiles from changing anything', () => {
+    expect([DEFAULT_PROFILE, LOCAL_PROFILE].map((p) => [p.prompt, p.session, p.sampling])).toEqual([
+      [{}, {}, undefined],
+      [{}, {}, undefined],
     ]);
   });
 
@@ -60,7 +55,6 @@ describe('the built-in profiles', () => {
     const p: ModelProfile = {
       ...DEFAULT_PROFILE,
       prompt: {
-        ...DEFAULT_PROFILE.prompt,
         notes: { all: ['A'], assessor: ['B'], executor: ['C'] },
       },
     };

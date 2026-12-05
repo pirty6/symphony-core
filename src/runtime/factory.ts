@@ -34,6 +34,8 @@ export interface ProviderConfig {
   readonly deltaRepair?: boolean;
   readonly headerInSystem?: boolean;
   readonly endOnSubmit?: boolean;
+  /** A model profile named outright for every step (SYMPHONY_MODEL_PROFILE). */
+  readonly modelProfile?: string;
   readonly effortCaps?: boolean;
   readonly leanTools?: boolean;
   readonly toolOutputBytes?: number;
@@ -86,6 +88,7 @@ export function makeProvider(cfg: ProviderConfig): Provider {
       ...(cfg.alternateModel ? { alternateModel: cfg.alternateModel } : {}),
       ...(cfg.nodeModels ? { nodeModels: cfg.nodeModels } : {}),
       ...(cfg.deltaRepair ? { deltaRepair: true } : {}),
+      ...(cfg.modelProfile ? { modelProfile: cfg.modelProfile } : {}),
       ...(cfg.headerInSystem ? { headerInSystem: true } : {}),
       ...(cfg.endOnSubmit ? { endOnSubmit: true } : {}),
       ...(cfg.effortCaps === false ? { effortCaps: false } : {}),
@@ -119,6 +122,7 @@ export function envConfig(env: NodeJS.ProcessEnv): {
   deltaRepair?: boolean;
   headerInSystem?: boolean;
   endOnSubmit?: boolean;
+  modelProfile?: string;
   effortCaps?: boolean;
   leanTools?: boolean;
   toolOutputBytes?: number;
@@ -141,6 +145,10 @@ export function envConfig(env: NodeJS.ProcessEnv): {
     ...(tiers ? { tiers } : {}),
     ...(env.SYMPHONY_ALT_MODEL ? { alternateModel: env.SYMPHONY_ALT_MODEL } : {}),
     ...(nodeModels ? { nodeModels } : {}),
+    // A model profile for every step, e.g. "qwen3:brief" for a trial (default: matched by model).
+    ...(env.SYMPHONY_MODEL_PROFILE?.trim()
+      ? { modelProfile: env.SYMPHONY_MODEL_PROFILE.trim() }
+      : {}),
     // On by default (they cut time and tokens); 0, false, off or no turns each off.
     deltaRepair: !off(env.SYMPHONY_DELTA_REPAIR),
     headerInSystem: !off(env.SYMPHONY_HEADER_IN_SYSTEM),

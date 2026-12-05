@@ -7,6 +7,12 @@
  *   - deltas, reasoning, tool calls and permission decisions stream to the UI
  *   - AbortSignal aborts the live session (stop mid-node)
  */
+import {
+  notesFor,
+  profileFor,
+  type ModelProfile,
+  type ResolvedProfile,
+} from '../core/model-profiles.js';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +177,10 @@ export interface CopilotProviderOptions {
   readonly rateLimitDelaysMs?: readonly number[];
   /** After a rejected submit_result, the AI may resend only the fields it changes. */
   readonly deltaRepair?: boolean;
+  /** A model profile named outright for every step (SYMPHONY_MODEL_PROFILE), "name:variant" for a trial. */
+  readonly modelProfile?: string;
+  /** The profiles steps resolve theirs from (default: the built-in ones). */
+  readonly profiles?: readonly ModelProfile[];
   /** The step's fixed instructions go in the system message, the input in the prompt. */
   readonly headerInSystem?: boolean;
   /**
@@ -254,6 +264,10 @@ interface SessionRun {
   readonly takeSubmits?: () => SubmitOutcome[];
   /** Asked when a model turn ends: true ends the session there (endOnSubmit). */
   readonly endAfterTurn?: () => boolean;
+  /** Asked when a model call is reported: true ends the session there (endAt 'result'). */
+  readonly endAfterResult?: () => boolean;
+  /** The step's model profile: what it sets overrides the run's own settings. */
+  readonly profile?: ModelProfile;
 }
 
 /** '@github/copilot-sdk@x.y.z', read once from the installed package. */
@@ -304,6 +318,18 @@ export const ISOLATED_SYSTEM = [
   'Reason only from what the user message gives you and what those tools return. Never invent facts, file contents, line numbers or citations; say what you do not know.',
   'Finish by calling submit_result exactly once with the requested JSON. Make one tool call at a time, never several in parallel. Tool arguments are JSON values: `updates` is a JSON object (not a string) with exactly the listed keys, and lists are JSON arrays.',
 ].join('\n');
+
+/** The system message of a profile that sends the step alone (system: 'symphony-only'). */
+export const STEP_ONLY_SYSTEM = [
+  'You work on one step of a deterministic workflow, in the workspace named below, with the tools you are given.',
+  'Finish by calling submit_result exactly once with the requested JSON. Tool arguments are JSON values.',
+].join('\n');
+
+/** The profile's notes for one step, after its prompt. */
+const withNotes = (prompt: string, notes: readonly string[]): string =>
+  notes.length === 0
+    ? prompt
+    : `${prompt}\n\n## For this model\n${notes.map((n) => `- ${n}`).join('\n')}`;
 
 const checkErrors = (c: { ok: boolean; errors?: readonly string[] }) =>
   c.ok ? [] : [...(c.errors ?? [])];
@@ -667,7 +693,9 @@ export class CopilotProvider implements Provider {
     const local = onLocal ? this.opts.localModel : undefined;
     const config: SessionConfig = {
       ...(run.model ? { model: run.model } : {}),
-      ...(run.effort && !local ? { reasoningEffort: run.effort } : {}),
+      ...(run.effort && !local && run.profile?.session.effort !== 'none'
+        ? { reasoningEffort: run.effort }
+        : {}),
       ...(local
         ? {
             provider: {
@@ -692,8 +720,21 @@ export class CopilotProvider implements Provider {
             },
           }
         : {
-            excludedTools: local || this.opts.leanTools ? [...LOCAL_EXCLUDED_TOOLS] : ['task'],
-            ...(run.system ? { systemMessage: { mode: 'append', content: run.system } } : {}),
+            excludedTools:
+              (run.profile?.session.tools ?? (local || this.opts.leanTools ? 'lean' : 'sdk')) ===
+              'lean'
+                ? [...LOCAL_EXCLUDED_TOOLS]
+                : ['task'],
+            ...(run.profile?.prompt.system === 'symphony-only'
+              ? {
+                  systemMessage: {
+                    mode: 'replace',
+                    content: [STEP_ONLY_SYSTEM, run.system].filter(Boolean).join('\n\n'),
+                  },
+                }
+              : run.system
+                ? { systemMessage: { mode: 'append', content: run.system } }
+                : {}),
           }),
       ...(run.mcpServers && Object.keys(run.mcpServers).length > 0
         ? { mcpServers: { ...run.mcpServers } }
@@ -842,6 +883,15 @@ export class CopilotProvider implements Provider {
               submitsOf(run.takeSubmits?.()),
             ),
           );
+          if (!ended && run.endAfterResult?.()) {
+            ended = true;
+            run.onEvent({
+              type: 'info',
+              text: 'answer recorded: ending the session at the result, without a closing call',
+            });
+            void session.abort().catch(() => {});
+            settle();
+          }
           break;
         }
         case 'assistant.turn_end':
@@ -992,6 +1042,19 @@ export class CopilotProvider implements Provider {
   async requested(pause: AgentPause): Promise<string> {
     const tier = await this.tierFor(pause);
     return modelSettings(tier.model, tier.effort);
+  }
+
+  /** The one model profile for a step played on `model`: named outright, else matched, else the default for where it runs. */
+  private async profileOf(model: string | undefined): Promise<ResolvedProfile> {
+    const onLocal = await this.local();
+    return profileFor(
+      {
+        model: model ?? onLocal?.model ?? '',
+        local: onLocal !== undefined,
+        ...(this.opts.modelProfile ? { forced: this.opts.modelProfile } : {}),
+      },
+      this.opts.profiles,
+    );
   }
 
   /** The step's model: its own when nodeModels names one (and it is available), else the tier's. */
@@ -1194,11 +1257,17 @@ export class CopilotProvider implements Provider {
         });
     const startedAt = this.opts.clock?.();
     const tier = await this.tierFor(pause);
-    const [system, body] = this.opts.headerInSystem ? splitHeader(prompt) : [undefined, prompt];
+    const { profile, tag } = await this.profileOf(tier.model);
+    const headerInSystem = profile.prompt.headerInSystem ?? this.opts.headerInSystem;
+    const deltaRepair = profile.session.deltaRepair ?? this.opts.deltaRepair;
+    const endOnSubmit = profile.session.endOnSubmit ?? this.opts.endOnSubmit;
+    const endAtResult = endOnSubmit === true && profile.session.endAt === 'result';
+    const shaped = withNotes(prompt, notesFor(profile, pause.role));
+    const [system, body] = headerInSystem ? splitHeader(shaped) : [undefined, shaped];
     if (tier.note) req.onEvent({ type: 'info', text: tier.note });
     req.onEvent({
       type: 'info',
-      text: `${integrating ? 'integrating takes' : req.take ? `take ${req.take}` : 'playing'} · tier ${pause.complexity} · ${tier.model ?? 'default model'}${tier.effort ? ` (${tier.effort})` : ''}`,
+      text: `${integrating ? 'integrating takes' : req.take ? `take ${req.take}` : 'playing'} · tier ${pause.complexity} · ${tier.model ?? 'default model'}${tier.effort ? ` (${tier.effort})` : ''} · profile ${tag}`,
     });
     // The last VALID answer wins (the AI may revise on purpose); an invalid one never
     // replaces it, even from a parallel call, and is kept only so the engine can say why.
@@ -1217,7 +1286,7 @@ export class CopilotProvider implements Provider {
       // With delta repair a correction sends only what changes: the schema must not refuse it
       // (the handler checks the merged result against every field).
       parameters: resultJsonSchema(pause.outputSchema, pause.choices, {
-        partialUpdates: this.opts.deltaRepair === true,
+        partialUpdates: deltaRepair === true,
       }),
       skipPermission: true,
       handler: async (raw: unknown) => {
@@ -1225,9 +1294,7 @@ export class CopilotProvider implements Provider {
         const writable = pause.outputSchema.map((f) => f.name);
         const repaired = withoutAnnotations(normalizeSubmission(raw), writable);
         const args =
-          this.opts.deltaRepair && invalid !== undefined
-            ? mergeSubmission(invalid, repaired)
-            : repaired;
+          deltaRepair && invalid !== undefined ? mergeSubmission(invalid, repaired) : repaired;
         // Catch a malformed answer while the AI still has its context, instead of
         // a fresh attempt that redoes all the reading. The engine re-checks anyway.
         const checked = checkAgentResult(args, pause.outputSchema, pause.choices);
@@ -1264,7 +1331,7 @@ export class CopilotProvider implements Provider {
             });
             return [
               `Not recorded: this result empties ${emptied.join(', ')}, which your rejected result had filled. That content would be lost.`,
-              this.opts.deltaRepair
+              deltaRepair
                 ? `To keep it, call ${SUBMIT_TOOL} again with only the verdict (and any field you really change); fields you leave out keep the rejected result's values.`
                 : `To keep it, call ${SUBMIT_TOOL} again with those fields as you had them, and the verdict.`,
               'If they really should be empty, send this same result again.',
@@ -1290,7 +1357,7 @@ export class CopilotProvider implements Provider {
         return [
           'REJECTED: the result was not recorded.',
           ...errors.map((e) => `- ${e}`),
-          this.opts.deltaRepair
+          deltaRepair
             ? `Call ${SUBMIT_TOOL} again now with only the updates you change (each field you send replaces the rejected one whole; the others are kept) and a verdict. Do not redo your research.`
             : `Call ${SUBMIT_TOOL} again now with the complete corrected result ({ updates, verdict${pause.choices ? ', next' : ''} }). Do not redo your research.`,
         ].join('\n');
@@ -1322,7 +1389,9 @@ export class CopilotProvider implements Provider {
           outcomes = [];
           return taken;
         },
-        ...(this.opts.endOnSubmit ? { endAfterTurn: () => valid !== undefined } : {}),
+        ...(endOnSubmit && !endAtResult ? { endAfterTurn: () => valid !== undefined } : {}),
+        ...(endAtResult ? { endAfterResult: () => valid !== undefined } : {}),
+        profile,
       });
     let out = await play(tier);
     let played: { model?: string; effort?: ReasoningEffort } = tier;

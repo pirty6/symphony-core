@@ -3,7 +3,9 @@
  * A step's directive is the same for every model; a profile only shapes how it is sent (how
  * much preamble, which wording, extra notes) and how the session behaves. Each session
  * resolves exactly one profile from its model, so tuning one model cannot change another.
- * Profiles are plain data: the run record names the one used, and a replay is exact.
+ * A profile holds only what differs from the run's own settings: an unset field leaves them
+ * as they are, so the built-in defaults, which set nothing, change nothing. Profiles are plain
+ * data: the run record names the one used, and a replay is exact.
  */
 
 /** How much system prompt surrounds the step. */
@@ -11,30 +13,35 @@ export type SystemPrompt = 'sdk' | 'symphony-only';
 
 export interface PromptShape {
   /** sdk: the agent SDK's own preamble plus the step; symphony-only: the step's instructions alone. */
-  readonly system: SystemPrompt;
+  readonly system?: SystemPrompt;
   /** full: each step's directive; brief: its author-written short one where it has one. */
-  readonly directive: 'full' | 'brief';
+  readonly directive?: 'full' | 'brief';
   /** The step's fixed instructions in the system message, its input in the user message. */
-  readonly headerInSystem: boolean;
+  readonly headerInSystem?: boolean;
   /** A prompt longer than this is reported (never cut): the step needs a brief for this model. */
   readonly maxChars?: number;
   /** Lines added for this model: to every step, or to one role's steps. */
-  readonly notes: {
-    readonly all: readonly string[];
-    readonly assessor: readonly string[];
-    readonly executor: readonly string[];
+  readonly notes?: {
+    readonly all?: readonly string[];
+    readonly assessor?: readonly string[];
+    readonly executor?: readonly string[];
   };
 }
 
 export interface SessionShape {
   /** End the session once a valid result is in, instead of one more model turn. */
-  readonly endOnSubmit: boolean;
+  readonly endOnSubmit?: boolean;
+  /**
+   * When endOnSubmit ends it: at the end of the model's turn, or right after the call that
+   * made the result (for a local model the turn ends only after one more call).
+   */
+  readonly endAt?: 'turn' | 'result';
   /** After a rejected result, the model may resend only the fields it changes. */
-  readonly deltaRepair: boolean;
+  readonly deltaRepair?: boolean;
   /** sdk: the agent's tools as they are; lean: without the ones no step uses. */
-  readonly tools: 'sdk' | 'lean';
+  readonly tools?: 'sdk' | 'lean';
   /** tier: each complexity tier's reasoning effort; none: the model's own. */
-  readonly effort: 'tier' | 'none';
+  readonly effort?: 'tier' | 'none';
 }
 
 /** Sampling a model server should use for this model (applied by the model ledger). */
@@ -58,23 +65,21 @@ export interface ModelProfile {
   readonly server?: readonly string[];
 }
 
-const NO_NOTES: PromptShape['notes'] = { all: [], assessor: [], executor: [] };
-
-/** Copilot-hosted models (GPT, Claude…), as Symphony has always delivered steps to them. */
+/** Copilot-hosted models (GPT, Claude…): the run's own settings, as Symphony has always played them. */
 export const DEFAULT_PROFILE: ModelProfile = {
   name: 'default',
-  description: 'Copilot-hosted models: the SDK preamble, every tier its effort',
-  prompt: { system: 'sdk', directive: 'full', headerInSystem: false, notes: NO_NOTES },
-  session: { endOnSubmit: false, deltaRepair: false, tools: 'sdk', effort: 'tier' },
+  description: 'Copilot-hosted models: the run settings as they are',
+  prompt: {},
+  session: {},
 };
 
-/** A model on your own server with no profile of its own, as Symphony has always played them. */
+/** A model on your own server with no profile of its own: the run's settings for local models. */
 export const LOCAL_PROFILE: ModelProfile = {
-  ...DEFAULT_PROFILE,
   name: 'local',
-  description: 'A model on your own server: lean tools, its own reasoning effort',
+  description: 'A model on your own server: the run settings for local models as they are',
   local: true,
-  session: { ...DEFAULT_PROFILE.session, tools: 'lean', effort: 'none' },
+  prompt: {},
+  session: {},
 };
 
 /**
@@ -89,16 +94,14 @@ export const QWEN3_PROFILE: ModelProfile = {
   description: 'Qwen3 on vLLM: the SDK preamble, real tool calls, the session ends at the result',
   matches: '^Qwen/Qwen3',
   prompt: {
-    ...LOCAL_PROFILE.prompt,
+    system: 'sdk',
     notes: {
       all: [
         'Act only through real tool calls: never write a tool call, JSON or a result as text in your answer.',
       ],
-      assessor: [],
-      executor: [],
     },
   },
-  session: { ...LOCAL_PROFILE.session, endOnSubmit: true },
+  session: { endOnSubmit: true, endAt: 'result' },
   sampling: { temperature: 0.6, top_p: 0.95, top_k: 20 },
   server: [
     '--no-enable-prefix-caching: the Tenstorrent backend corrupts prompts that resume from cached blocks',
@@ -144,5 +147,5 @@ export function profileFor(
 
 /** The notes a profile adds to one step: those for every step, then those for its role. */
 export function notesFor(profile: ModelProfile, role: 'assessor' | 'executor'): readonly string[] {
-  return [...profile.prompt.notes.all, ...profile.prompt.notes[role]];
+  return [...(profile.prompt.notes?.all ?? []), ...(profile.prompt.notes?.[role] ?? [])];
 }
