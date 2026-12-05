@@ -49,9 +49,17 @@ const ROUND_VISITS = { maxVisits: 10, visitsFrom: 'maxRounds + maxDiagnoses + 2'
 /** The benchmark plays after every tested edit. */
 const EDIT_VISITS = { maxVisits: 20, visitsFrom: 'maxEdits + 2' } as const;
 
+/**
+ * The diff since the run began also holds the benchmark the run wrote and the person
+ * approved: seen as part of the edit, a reviewer asked for it to be undone (the fibonacci
+ * trial), and the edit then broke the measure.
+ */
+const LOCKED_BENCHMARK =
+  '`benchFiles` are the benchmark: written before the edit, approved by the person and locked by the engine, which checked that the edit left them as approved. They are in the diff only because the run wrote them; they are not part of the change under review. Never ask to change, restore or remove them: a problem you see in them is a NIT for a later run, never BLOCKING.';
+
 const edit = editVerifyPhase({
   applyDirective:
-    'Optimize as `plan` says, at the `level` it was planned for, without changing behaviour beyond the approved `tradeoffs`: every entry of `invariants` must still hold and tests are not weakened. Keep the code flexible and maintainable. Never edit `benchFiles`: the benchmark is the measure. If `failureReason` says the benchmark did not improve, the change does not remove the cost: undo it and try another way.',
+    'Optimize as `plan` says, at the `level` it was planned for, without changing behaviour beyond the approved `tradeoffs`: every entry of `invariants` must still hold and tests are not weakened. Keep the code flexible and maintainable. Never edit, restore or remove `benchFiles`, even when a review comment asks: the benchmark is the measure and the engine keeps it as approved. If `failureReason` says the benchmark did not improve, the change does not remove the cost: undo it and try another way.',
   applyReads: [
     'target',
     'files',
@@ -76,9 +84,8 @@ const prReview = prReviewPhase({
   edit: 'apply',
   approved: 'reachedTarget',
   stopped: 'reviewStopped',
-  reviewNote:
-    ' The change is an optimization: `history` holds what the engine measured each round. A loss of accuracy or behaviour beyond the approved `tradeoffs`, or code made hard to change for a small gain, is BLOCKING.',
-  reviewReads: ['history', 'tradeoffs'],
+  reviewNote: ` The change is an optimization: \`history\` holds what the engine measured each round. A loss of accuracy or behaviour beyond the approved \`tradeoffs\`, or code made hard to change for a small gain, is BLOCKING. ${LOCKED_BENCHMARK}`,
+  reviewReads: ['history', 'tradeoffs', 'benchFiles'],
 });
 
 /**
@@ -404,7 +411,7 @@ export const optimize: Pattern = {
       label: 'Set up the benchmark',
       maxVisits: 4,
       visitsFrom: 'maxBenchDesigns',
-      directive: `Set up the benchmark for \`target\`: a repeatable situation the engine will play \`benchRuns\` times. ${CHOOSE_METRIC} ${CHOOSE_BUILD} If \`benchCommand\` is set, keep the situation it plays; if it does not print the metric, wrap it in a script that does. Otherwise write one: a script that plays the real situation \`target\` names at its worst case (the heaviest realistic load, never a situation that cannot happen), with fixed inputs and seeds, and prints the metric. It must take a minute or less, give the same result across runs (no network, nothing shared between runs) and respond to the change: the slow part must dominate it. Put it where it can run against the code (e.g. a bench/ folder) and change no other project file. Write \`scenario\` (the real situation it stands for and why it is the worst case), \`benchCommand\`, \`benchFiles\` (its script and fixtures: they are locked while optimizing), \`metric\` (a regular expression whose first group captures the printed number, or empty for wall-clock time), \`metricName\`, \`metricReason\` and \`lowerIsBetter\`. If \`benchProblem\` is set, the last benchmark failed or was not consistent: fix that by controlling the environment (fixed inputs, warm-up, no background work).`,
+      directive: `Set up the benchmark for \`target\`: a repeatable situation the engine will play \`benchRuns\` times. ${CHOOSE_METRIC} ${CHOOSE_BUILD} If \`benchCommand\` is set, keep the situation it plays; if it does not print the metric, wrap it in a script that does. Otherwise write one: a script that plays the real situation \`target\` names at its worst case (the heaviest realistic load, never a situation that cannot happen), with fixed inputs and seeds, and prints the metric. It must take a minute or less, give the same result across runs (no network, nothing shared between runs; keep the results in an unsigned sink so the compiler cannot drop the calls, without signed-overflow undefined behaviour) and respond to the change: the slow part must dominate it. Put it where it can run against the code (e.g. a bench/ folder) and change no other project file. Write \`scenario\` (the real situation it stands for and why it is the worst case), \`benchCommand\`, \`benchFiles\` (its script and fixtures: they are locked while optimizing), \`metric\` (a regular expression whose first group captures the printed number, or empty for wall-clock time), \`metricName\`, \`metricReason\` and \`lowerIsBetter\`. If \`benchProblem\` is set, the last benchmark failed or was not consistent: fix that by controlling the environment (fixed inputs, warm-up, no background work).`,
       reads: [
         'target',
         'hint',
