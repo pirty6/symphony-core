@@ -1125,6 +1125,71 @@ describe('CopilotProvider', () => {
       expect(session.sent[0]).toMatch(/## For this model\n- Act only through real tool calls/);
     });
 
+    /** One step played with `profile` named outright: what was sent, and what came back. */
+    const playWith = async (own: ModelProfile, step: AgentPause = pause) => {
+      const events: string[] = [];
+      const { client, sessions } = fakeClient(async (cfg, emit) => {
+        await callTool(cfg, 'submit_result', good);
+        emit('session.idle');
+      });
+      const res = await new CopilotProvider({
+        clientFactory: () => client,
+        profiles: [own],
+        modelProfile: own.name,
+      }).runAgent({
+        pause: step,
+        state: {},
+        visit: 0,
+        signal: new AbortController().signal,
+        onEvent: (e) => e.type === 'info' && events.push(e.text),
+      });
+      return { res, sent: sessions[0]!.sent[0]!, events };
+    };
+    const briefProfile: ModelProfile = {
+      name: 'brief',
+      description: 'b',
+      prompt: { directive: 'brief' },
+      session: {},
+    };
+
+    it('sends the step brief to a model whose profile asks for brief directives', async () => {
+      const { sent } = await playWith(briefProfile, {
+        ...pause,
+        directive: 'Pick a word, carefully.',
+        brief: 'Pick one.',
+      });
+      expect([sent.includes('Pick one.'), sent.includes('Pick a word, carefully.')]).toEqual([
+        true,
+        false,
+      ]);
+    });
+
+    it('sends the full directive when the step has no brief', async () => {
+      const { sent } = await playWith(briefProfile, {
+        ...pause,
+        directive: 'Pick a word, carefully.',
+      });
+      expect(sent).toContain('Pick a word, carefully.');
+    });
+
+    it('reports a prompt over the model budget, and sends it whole', async () => {
+      const tight: ModelProfile = {
+        name: 'tight',
+        description: 't',
+        prompt: { maxChars: 300 },
+        session: {},
+      };
+      const { events, sent } = await playWith(tight);
+      expect(events).toContain(
+        `pick: prompt of ${sent.length} characters, over tight's 300: the step has no brief`,
+      );
+    });
+
+    it('records in the transcript the profile the step was delivered with', async () => {
+      const { res } = await playWith(briefProfile);
+      expect(res.transcript.profile).toBe('brief');
+    });
+
     it('sends the step alone for a profile without the SDK preamble', async () => {
       const own: ModelProfile = {
         name: 'terse',

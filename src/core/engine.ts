@@ -466,6 +466,7 @@ function makePause(
       role: node.role,
       label: node.label,
       directive: node.directive,
+      ...(node.brief ? { brief: node.brief } : {}),
       goal: score.goal,
       context: score.context,
       input: pick(ctx.state, node.reads),

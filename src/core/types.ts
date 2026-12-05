@@ -92,6 +92,12 @@ export interface AgentNode extends NodeBase {
   readonly kind: 'agent';
   readonly role: Role;
   readonly directive: string;
+  /**
+   * The directive in a few words, written by the pattern's author, for models whose profile asks
+   * for short prompts (directive: 'brief'). The directive stays the source of truth: a brief
+   * must keep its rules.
+   */
+  readonly brief?: string;
   /** State keys shown to the agent. */
   readonly reads: readonly string[];
   /** State keys the agent must return when outcome is 'applied'. */
@@ -417,6 +423,8 @@ export interface ToolCallRecord {
 export interface AiTranscript {
   readonly provider: string;
   readonly model?: string;
+  /** The model profile the step was delivered with, e.g. "qwen3" or "qwen3:brief" for a trial. */
+  readonly profile?: string;
   readonly prompt: string;
   readonly output: string;
   readonly toolCalls: readonly ToolCallRecord[];
@@ -543,6 +551,8 @@ export interface AgentPause {
   readonly role: Role;
   readonly label: string;
   readonly directive: string;
+  /** The step's brief, when it has one (AgentNode.brief). */
+  readonly brief?: string;
   readonly goal: string;
   readonly context: Readonly<Record<string, unknown>>;
   /** Snapshot of `reads` keys. */

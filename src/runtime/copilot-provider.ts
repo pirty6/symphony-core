@@ -1248,21 +1248,33 @@ export class CopilotProvider implements Provider {
     const isolated = pause.isolated || integrating;
     const useMcp = pause.capabilities.includes('mcp') && !isolated;
     const mcpServers = useMcp ? (this.opts.mcpServers ?? {}) : {};
+    const startedAt = this.opts.clock?.();
+    const tier = await this.tierFor(pause);
+    const { profile, tag } = await this.profileOf(tier.model);
+    // A profile that asks for brief directives gets the step's brief where its author wrote one.
+    const step =
+      profile.prompt.directive === 'brief' && pause.brief
+        ? { ...pause, directive: pause.brief }
+        : pause;
     const prompt = integrating
-      ? buildIntegrationPrompt(pause, req.integrate!)
-      : buildAgentPrompt(pause, {
+      ? buildIntegrationPrompt(step, req.integrate!)
+      : buildAgentPrompt(step, {
           mcpServers: Object.keys(mcpServers),
           ...(req.scratchDir ? { scratchDir: req.scratchDir } : {}),
           ...(req.files ? { files: req.files } : {}),
         });
-    const startedAt = this.opts.clock?.();
-    const tier = await this.tierFor(pause);
-    const { profile, tag } = await this.profileOf(tier.model);
     const headerInSystem = profile.prompt.headerInSystem ?? this.opts.headerInSystem;
     const deltaRepair = profile.session.deltaRepair ?? this.opts.deltaRepair;
     const endOnSubmit = profile.session.endOnSubmit ?? this.opts.endOnSubmit;
     const endAtResult = endOnSubmit === true && profile.session.endAt === 'result';
     const shaped = withNotes(prompt, notesFor(profile, pause.role));
+    const budget = profile.prompt.maxChars;
+    // Over the model's budget: reported, never cut (cutting would drop the step's rules).
+    if (budget !== undefined && shaped.length > budget)
+      req.onEvent({
+        type: 'info',
+        text: `${pause.nodeId}: prompt of ${shaped.length} characters, over ${tag}'s ${budget}${pause.brief ? '' : ': the step has no brief'}`,
+      });
     const [system, body] = headerInSystem ? splitHeader(shaped) : [undefined, shaped];
     if (tier.note) req.onEvent({ type: 'info', text: tier.note });
     req.onEvent({
@@ -1426,7 +1438,8 @@ export class CopilotProvider implements Provider {
       transcript: {
         provider: this.name,
         ...(model ? { model } : {}),
-        prompt,
+        profile: tag,
+        prompt: shaped,
         output: out.output,
         toolCalls: out.toolCalls,
         ...(usage ? { usage } : {}),

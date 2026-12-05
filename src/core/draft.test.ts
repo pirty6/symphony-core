@@ -162,6 +162,18 @@ describe('adaptPattern', () => {
   const agent = p.nodes.find((n) => n.kind === 'agent')!;
   const other = p.nodes.find((n) => n.kind !== 'agent')!;
 
+  it('appends the guidance to a step brief too, so a model sent the brief keeps it', () => {
+    const briefed = {
+      ...p,
+      nodes: p.nodes.map((n) => (n.id === agent.id ? { ...n, brief: 'Pick one.' } : n)),
+    };
+    const { pattern } = adaptPattern(briefed, {
+      directives: { [agent.id]: 'Start from PR 5923334.' },
+    });
+    const adapted = pattern.nodes.find((n) => n.id === agent.id) as { brief?: string };
+    expect(adapted.brief).toBe('Pick one.\n\nFor this request: Start from PR 5923334.');
+  });
+
   it('appends guidance to agent steps and sets initial values; the shape stays as it was', () => {
     const { pattern, errors } = adaptPattern(p, {
       directives: { [agent.id]: 'Start from PR 5923334.' },
