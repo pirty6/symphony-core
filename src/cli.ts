@@ -12,6 +12,7 @@
  *   resume <run.json> | fork <run.json> --at N   continue from a checkpoint
  *   runs                                   saved runs
  */
+import { loadProfiles } from './runtime/profile-store.js';
 import { type Adaptation, summarizeComposed } from './core/draft.js';
 import 'dotenv/config';
 import { readFile } from 'node:fs/promises';
@@ -719,12 +720,15 @@ async function cmdEval(argv: string[], cwd: string): Promise<number> {
   const switches = Object.entries(process.env)
     .filter(
       ([k, v]) =>
-        /^SYMPHONY_(NODE_MODELS|DELTA_REPAIR|HEADER_IN_SYSTEM|END_ON_SUBMIT|EFFORT_CAPS)$/.test(
+        /^SYMPHONY_(NODE_MODELS|DELTA_REPAIR|HEADER_IN_SYSTEM|END_ON_SUBMIT|EFFORT_CAPS|MODEL_PROFILE)$/.test(
           k,
         ) && v,
     )
     .map(([k, v]) => `${k}=${v}`)
     .toSorted();
+  // Profiles from data: the report names the commit they were read at, so an A/B is labelled.
+  const profilesDir = process.env.SYMPHONY_PROFILES_DIR?.trim();
+  if (profilesDir) switches.push(`profiles=${loadProfiles(profilesDir).source}`);
   const improvisation = levelOf(args.values.improvisation);
   const complexity = complexityOf(args.values.complexity);
   console.log(c.dim(`eval: ${tasks.length} task(s) × ${args.values.repeat} on ${providerName}`));
