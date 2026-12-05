@@ -1,8 +1,9 @@
 /**
  * Tuning a model's profile by measurement: settings are tried one at a time (the best option of
  * each is kept before the next is tried), each candidate plays the calibration steps over several
- * rounds, and candidates are ranked by what the engine accepted, then by how often the same step
- * got the same result across rounds, then by time and tokens. No AI writes a prompt: every
+ * rounds, and candidates are ranked by the rounds solved (right answers), then by what the engine
+ * accepted at the first try, then by how often the same step got the same result across rounds,
+ * then by time and tokens. No AI writes a prompt: every
  * candidate is one of a fixed list of declarative options.
  */
 import type { ModelProfile, PromptShape, Sampling, SessionShape } from './model-profiles.js';
@@ -111,6 +112,8 @@ export interface Candidate {
 
 /** What a candidate's rounds of the calibration steps came to. */
 export interface TrialOutcome {
+  /** Rounds whose answers were right (the task's check passed), over all rounds. */
+  readonly solved: number;
   readonly answers: readonly Answer[];
   /** Each step's accepted result per round (fingerprints), by step id. */
   readonly results: Readonly<Record<string, readonly string[]>>;
@@ -140,6 +143,7 @@ export function agreement(results: TrialOutcome['results']): number {
 }
 
 export interface TrialScore {
+  readonly solved: number;
   /** Accepted at the first try, over the steps played. */
   readonly firstTry: number;
   readonly agreement: number;
@@ -154,6 +158,7 @@ const sum = (values: readonly (number | undefined)[]): number =>
 export function scoreTrial(outcome: TrialOutcome): TrialScore {
   const steps = outcome.answers.filter((a) => a.accepted || a.stuck).length;
   return {
+    solved: outcome.solved,
     firstTry: steps === 0 ? 0 : outcome.answers.filter((a) => a.firstTry).length / steps,
     agreement: agreement(outcome.results),
     rejected: outcome.answers.filter((a) => !a.accepted).length,
@@ -162,9 +167,10 @@ export function scoreTrial(outcome: TrialOutcome): TrialScore {
   };
 }
 
-/** Negative when `a` is better: first try, then agreement, then fewer rejected, time, tokens. */
+/** Negative when `a` is better: solved, first try, agreement, then fewer rejected, time, tokens. */
 export function compareTrials(a: TrialScore, b: TrialScore): number {
   return (
+    b.solved - a.solved ||
     b.firstTry - a.firstTry ||
     b.agreement - a.agreement ||
     a.rejected - b.rejected ||

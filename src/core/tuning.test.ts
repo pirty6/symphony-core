@@ -46,12 +46,14 @@ const answer = (firstTry: boolean): Answer => ({
 const trial = (c: Candidate, firstTries: number): Trial => ({
   ...c,
   outcome: {
+    solved: 1,
     answers: [answer(firstTries > 0), answer(firstTries > 1)],
     results: { pick: ['a', 'a'] },
   },
 });
 
 const score = (extra: Partial<TrialScore>): TrialScore => ({
+  solved: 1,
   firstTry: 1,
   agreement: 1,
   rejected: 0,
@@ -100,6 +102,12 @@ describe('agreement', () => {
 });
 
 describe('compareTrials', () => {
+  it('ranks right answers above everything else', () => {
+    expect(compareTrials(score({ solved: 1, firstTry: 0.5 }), score({ solved: 0.5 }))).toBeLessThan(
+      0,
+    );
+  });
+
   it('ranks accepted at the first try above agreement', () => {
     expect(
       compareTrials(score({ firstTry: 1, agreement: 0.5 }), score({ firstTry: 0.5 })),
