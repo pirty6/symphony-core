@@ -1,0 +1,88 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startLedger, type RunningLedger } from './model-ledger.js';
+
+const STREAMED = [
+  'data: {"choices":[{"delta":{"reasoning_content":"O(n) loop."}}]}',
+  'data: {"choices":[{"delta":{"content":"Use a table."},"finish_reason":"stop"}]}',
+  'data: [DONE]',
+  '',
+].join('\n\n');
+
+const root = mkdtempSync(join(tmpdir(), 'symphony-ledger-'));
+const dir = join(root, 'ledger');
+let model: Server;
+let ledger: RunningLedger;
+
+beforeAll(async () => {
+  model = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(STREAMED);
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const { port } = model.address() as AddressInfo;
+  ledger = await startLedger({
+    upstream: `http://127.0.0.1:${port}`,
+    dir,
+    now: () => new Date('2026-12-05T01:00:00Z'),
+  });
+});
+
+afterAll(async () => {
+  await ledger.close();
+  await new Promise((resolve) => model.close(resolve));
+  rmSync(root, { recursive: true, force: true });
+});
+
+const ask = () =>
+  fetch(`${ledger.url}/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer secret-key', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'Qwen/Qwen3-32B',
+      messages: [{ role: 'user', content: 'make this faster' }],
+      tools: [{ type: 'function', function: { name: 'edit_file', parameters: {} } }],
+      stream: true,
+    }),
+  });
+
+const ledgerText = () =>
+  readdirSync(dir)
+    .map((f) => readFileSync(join(dir, f), 'utf8'))
+    .join('');
+
+describe('model ledger', () => {
+  it('passes the streamed answer on unchanged', async () => {
+    expect(await (await ask()).text()).toBe(STREAMED);
+  });
+
+  it('records what was sent and what came back, as one exchange', async () => {
+    await (await ask()).text();
+    const last = JSON.parse(ledgerText().trim().split('\n').at(-1)!);
+    expect(last).toMatchObject({
+      path: '/v1/chat/completions',
+      status: 200,
+      model: 'Qwen/Qwen3-32B',
+      messages: [{ role: 'user', content: 'make this faster' }],
+      tools: ['edit_file'],
+      answer: { content: 'Use a table.', reasoning: 'O(n) loop.', finishReason: 'stop' },
+    });
+  });
+
+  it('never writes the API key', async () => {
+    await (await ask()).text();
+    expect(ledgerText()).not.toContain('secret-key');
+  });
+
+  it('records a model server that does not answer, and says so', async () => {
+    const offline = await startLedger({ upstream: 'http://127.0.0.1:9', dir });
+    const answer = await fetch(`${offline.url}/models`);
+    await offline.close();
+    expect(answer.status).toBe(502);
+    expect(ledgerText()).toMatch(/"path":"\/v1\/models","ms":\d+,"status":502/);
+  });
+});

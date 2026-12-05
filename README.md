@@ -111,6 +111,18 @@ are Copilot's). Each run first checks the server answers (5 s): when it does not
 once with that reason, or, with `SYMPHONY_MODEL_FALLBACK=copilot`, plays on GitHub Copilot instead
 and says so (only where your sign-ins are allowed, see below).
 
+**Overseeing what the model is sent and answers.** The model ledger sits between Symphony and the
+server, passes every request through unchanged (streamed answers as they arrive), and records each
+exchange in `~/.symphony/model-ledger/<date>.jsonl`: the messages sent, the tools offered, and
+what came back (text, reasoning, tool calls, tokens), with its status and time. The API key goes
+to the server but is never written, and only you can read the files, since they hold your prompts:
+
+```bash
+SYMPHONY_MODEL_UPSTREAM=http://tt.example.org:8000 npm run ledger -- serve   # then, in .env:
+SYMPHONY_MODEL_URL=http://127.0.0.1:8100/v1
+npm run ledger -- show --last 5          # what was sent and what came back; --full for every message
+```
+
 **Someone else's Copilot.** A teammate who opens your studio from another computer chooses
 **AI → GitHub Copilot** and **Sign in with GitHub**: the studio shows a code, they enter it at
 github.com/login/device in their own browser, and from then on their runs use *their* Copilot

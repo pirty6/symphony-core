@@ -1,0 +1,138 @@
+/**
+ * The model ledger: a proxy between Symphony and a model server (SYMPHONY_MODEL_URL points
+ * at it) that forwards every request byte for byte, the streamed answer as it arrives, and
+ * writes each exchange to a JSONL file: what was sent (the messages, the tools offered) and
+ * what came back (text, reasoning, tool calls, tokens), with its status and time. The API key
+ * goes upstream and never into the ledger. The files hold your prompts, so only you can read them.
+ */
+import { appendFile, mkdir } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { answerFrom, type Exchange } from '../core/ledger.js';
+
+/** One exchange, as the ledger writes it. */
+export type LedgerEntry = Exchange;
+
+export interface LedgerOptions {
+  /** The model server, e.g. http://198.168.20.25:8000 (paths are kept as sent). */
+  readonly upstream: string;
+  readonly dir: string;
+  readonly port?: number;
+  readonly host?: string;
+  readonly now?: () => Date;
+}
+
+export interface RunningLedger {
+  /** What SYMPHONY_MODEL_URL points at: the ledger's own address, with /v1. */
+  readonly url: string;
+  readonly close: () => Promise<void>;
+}
+
+const MAX_BODY_LOGGED = 4096;
+/** Headers that describe one hop, not the request: never passed on. */
+const HOP = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'keep-alive']);
+
+const readAll = async (req: IncomingMessage): Promise<Buffer> => {
+  const parts: Buffer[] = [];
+  for await (const part of req) parts.push(part as Buffer);
+  return Buffer.concat(parts);
+};
+
+function forwardHeaders(req: IncomingMessage): Headers {
+  const headers = new Headers();
+  Object.entries(req.headers).forEach(([name, value]) => {
+    if (!HOP.has(name) && value !== undefined)
+      headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+  });
+  return headers;
+}
+
+/** What was sent, for the ledger: the model, the messages, the names of the tools. */
+function sentOf(body: Buffer): Pick<LedgerEntry, 'model' | 'messages' | 'tools'> {
+  try {
+    const sent = JSON.parse(body.toString('utf8')) as {
+      model?: string;
+      messages?: LedgerEntry['messages'];
+      tools?: { function?: { name?: string } }[];
+    };
+    return {
+      ...(sent.model ? { model: sent.model } : {}),
+      ...(sent.messages ? { messages: sent.messages } : {}),
+      ...(sent.tools ? { tools: sent.tools.map((t) => t.function?.name ?? '?') } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+const receivedOf = (text: string): Pick<LedgerEntry, 'answer' | 'body'> => {
+  const answer = answerFrom(text);
+  return answer ? { answer } : { body: text.slice(0, MAX_BODY_LOGGED) };
+};
+
+/** Send the upstream answer on as it arrives, and keep it for the ledger. */
+async function relay(upstream: Response, res: ServerResponse): Promise<string> {
+  const headers: Record<string, string> = {};
+  upstream.headers.forEach((value, name) => {
+    if (!HOP.has(name) && name !== 'content-encoding') headers[name] = value;
+  });
+  res.writeHead(upstream.status, headers);
+  const decoder = new TextDecoder();
+  let text = '';
+  for await (const chunk of upstream.body ?? []) {
+    res.write(chunk);
+    text += decoder.decode(chunk as Uint8Array, { stream: true });
+  }
+  res.end();
+  return text + decoder.decode();
+}
+
+export async function startLedger(opts: LedgerOptions): Promise<RunningLedger> {
+  await mkdir(opts.dir, { recursive: true, mode: 0o700 });
+  const now = opts.now ?? (() => new Date());
+  const upstream = opts.upstream.replace(/\/+$/, '');
+  let next = 0;
+
+  const record = async (entry: LedgerEntry) =>
+    appendFile(join(opts.dir, `${entry.at.slice(0, 10)}.jsonl`), `${JSON.stringify(entry)}\n`, {
+      mode: 0o600,
+    });
+
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    const started = now();
+    const id = ++next;
+    const body = await readAll(req);
+    const base = {
+      id,
+      at: started.toISOString(),
+      method: req.method ?? 'GET',
+      path: req.url ?? '/',
+    };
+    try {
+      const answer = await fetch(`${upstream}${base.path}`, {
+        method: base.method,
+        headers: forwardHeaders(req),
+        ...(body.length > 0 ? { body } : {}),
+      });
+      const text = await relay(answer, res);
+      const ms = now().getTime() - started.getTime();
+      await record({ ...base, ms, status: answer.status, ...sentOf(body), ...receivedOf(text) });
+    } catch (e) {
+      const ms = now().getTime() - started.getTime();
+      await record({ ...base, ms, status: 502, ...sentOf(body), body: (e as Error).message });
+      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+      res.end(`model ledger: the model server did not answer: ${(e as Error).message}`);
+    }
+  };
+
+  const server: Server = createServer((req, res) => void handle(req, res));
+  await new Promise<void>((resolve) =>
+    server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve),
+  );
+  const { address, port } = server.address() as AddressInfo;
+  return {
+    url: `http://${address}:${port}/v1`,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
