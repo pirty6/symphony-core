@@ -542,7 +542,9 @@ are still the oracle for behaviour.
    the median; the full range stays in the record. On a busy machine, name a GitHub codespace in
    `benchCodespace`. Only you can set it, because it sends your code to that codespace. The
    workspace is then copied there before each measurement and every run is timed on the
-   codespace.
+   codespace. The codespace only measures: the copy has no `.git`, and the benchmark runs with
+   no GitHub credentials (tokens, ssh agent, `gh` login, the codespace's credential helper) and
+   with every `git push` rewritten to a URL that cannot be reached.
    **👤 Approve** the benchmark and its metric. Its files are then locked: an edit that touches them is not measured.
 3. **Detect, top-down.** An executor profiles the benchmark (scripts in the run's scratch
    folder only). An assessor then names the biggest sink and its level:

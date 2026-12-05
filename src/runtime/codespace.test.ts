@@ -88,6 +88,42 @@ describe('bench.run on a codespace', () => {
     expect(existsSync(join(remote, remoteDir(d), 'build'))).toBe(false);
   });
 
+  it('copies files only, never the git repository', async () => {
+    const d = workspace({ 'fib.c': 'int f;' });
+    await bench.run({ command: 'true', runs: 1, codespace: 'vm' }, ctx(d));
+    expect(existsSync(join(remote, remoteDir(d), '.git'))).toBe(false);
+  });
+
+  it('cannot push from there: every push goes to a URL git cannot reach', async () => {
+    const d = workspace({
+      'push.sh': `git init -q r && cd r
+git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x
+git push https://symphony.invalid/team/repo.git HEAD:main 2>&1
+echo 'frame: 1 ms'`,
+    });
+    const r = await bench.run(
+      { command: 'sh push.sh', metric: 'frame: ([\\d.]+) ms', runs: 1, warmup: 0, codespace: 'vm' },
+      ctx(d),
+    );
+    expect(r.output).toMatch(/symphony-no-push/);
+  });
+
+  it('plays without the GitHub token the codespace holds', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'ghs_secret');
+    const d = workspace({ 'token.sh': `echo "token=\${GITHUB_TOKEN:-none}"; echo 'frame: 1 ms'` });
+    const r = await bench.run(
+      {
+        command: 'sh token.sh',
+        metric: 'frame: ([\\d.]+) ms',
+        runs: 1,
+        warmup: 0,
+        codespace: 'vm',
+      },
+      ctx(d),
+    );
+    expect(r.output).toMatch(/token=none/);
+  });
+
   it('keeps the exit code of a run that fails there', async () => {
     const r = await bench.run({ command: 'exit 3', codespace: 'vm' }, ctx(workspace({})));
     expect(r).toMatchObject({
