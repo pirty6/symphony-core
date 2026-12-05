@@ -15,8 +15,23 @@ const v = (reason: string, confidence = 0.9) => ({
 const LEVELS = '["SYSTEM", "ALGORITHMIC", "MICRO"]';
 
 /** The engine's own measurement: better than where the round started by at least minGain. */
-const IMPROVED =
-  'benchPassed && if(lowerIsBetter, value <= startValue * (1 - minGain), value >= startValue * (1 + minGain))';
+const FASTER =
+  'if(lowerIsBetter, value <= startValue * (1 - minGain), value >= startValue * (1 + minGain))';
+
+/**
+ * Memory and storage are traded for speed like accuracy is (a cache, a lookup table): the
+ * engine measures both and holds them to the person's limit, against the run's baseline so
+ * rounds cannot add up past it. 0 is no limit; an unmeasured footprint (0 KB) is not held.
+ */
+const WITHIN_FOOTPRINT =
+  '(maxMemoryGrowth == 0 || ((baselineMemoryKb == 0 || peakMemoryKb <= baselineMemoryKb * (1 + maxMemoryGrowth)) && (baselineStorageKb == 0 || storageKb <= baselineStorageKb * (1 + maxMemoryGrowth))))';
+
+/** The engine's own measurement: better than where the round started by at least minGain, within the footprint limit. */
+const IMPROVED = `benchPassed && ${FASTER} && ${WITHIN_FOOTPRINT}`;
+
+/** Each round's footprint in the history, when the engine could measure it. */
+const FOOTPRINT_HISTORY =
+  'if(peakMemoryKb > 0, " · peak memory " + text(startMemoryKb) + " -> " + text(peakMemoryKb) + " KB", "") + if(len(buildArtifacts) > 0, " · on disk " + text(startStorageKb) + " -> " + text(storageKb) + " KB", "")';
 
 /**
  * Steps of its resolution a cost must span when the benchmark is set up: a 100× gain then
@@ -42,7 +57,7 @@ const CHOOSE_METRIC =
  * benchmark and the profile use the shipped configuration.
  */
 const CHOOSE_BUILD =
-  'If `givenBuild` is set, build exactly that way. Otherwise find out whether the code under test is built before it runs (a compiler, a bundler or a release flag: Makefile, CMake, Cargo, go build, dotnet -c Release, a production bundle, NODE_ENV=production) or runs from source with no build step, and how it is built when it ships. Benchmark that configuration, optimizations on (e.g. -O2, --release, -c Release): never a debug build unless a debug build is what ships, since it runs slower and slows down in other places. Write `buildCommand`: the command that builds it that way (e.g. "make", "cc -O2 -o bench/fib bench/fib.c fib.c"), empty only when the code runs from source; and `buildReason`: why that is how it ships, or why there is no build. The engine runs `buildCommand` itself before every measurement, on the machine that measures, which may be another one (`benchHost`) with a copy of the source files and none of their build output: `benchCommand` runs what `buildCommand` produced and never builds. Put build output where git ignores it (add it to .gitignore).';
+  'If `givenBuild` is set, build exactly that way. Otherwise find out whether the code under test is built before it runs (a compiler, a bundler or a release flag: Makefile, CMake, Cargo, go build, dotnet -c Release, a production bundle, NODE_ENV=production) or runs from source with no build step, and how it is built when it ships. Benchmark that configuration, optimizations on (e.g. -O2, --release, -c Release): never a debug build unless a debug build is what ships, since it runs slower and slows down in other places. List in `buildArtifacts` what the build produces and any cache or file the program writes to disk (paths in the workspace): the engine measures their size, as memory is a cost too. Write `buildCommand`: the command that builds it that way (e.g. "make", "cc -O2 -o bench/fib bench/fib.c fib.c"), empty only when the code runs from source; and `buildReason`: why that is how it ships, or why there is no build. The engine runs `buildCommand` itself before every measurement, on the machine that measures, which may be another one (`benchHost`) with a copy of the source files and none of their build output: `benchCommand` runs what `buildCommand` produced and never builds. Put build output where git ignores it (add it to .gitignore).';
 
 /** Profile and plan run once per round, and again for each rediagnosis. */
 const ROUND_VISITS = { maxVisits: 10, visitsFrom: 'maxRounds + maxDiagnoses + 2' } as const;
@@ -59,13 +74,15 @@ const LOCKED_BENCHMARK =
 
 const edit = editVerifyPhase({
   applyDirective:
-    'Optimize as `plan` says, at the `level` it was planned for, without changing behaviour beyond the approved `tradeoffs`: every entry of `invariants` must still hold and tests are not weakened. Keep the code flexible and maintainable. Never edit, restore or remove `benchFiles`, even when a review comment asks: the benchmark is the measure and the engine keeps it as approved. If `failureReason` says the benchmark did not improve, the change does not remove the cost: undo it and try another way.',
+    'Optimize as `plan` says, at the `level` it was planned for, without changing behaviour beyond the approved `accuracyCost`, `memoryCost` and `tradeoffs`: every entry of `invariants` must still hold and tests are not weakened. Keep the code flexible and maintainable. Never edit, restore or remove `benchFiles`, even when a review comment asks: the benchmark is the measure and the engine keeps it as approved. If `failureReason` says the benchmark did not improve, the change does not remove the cost: undo it and try another way.',
   applyReads: [
     'target',
     'files',
     'plan',
     'level',
     'hotspots',
+    'accuracyCost',
+    'memoryCost',
     'tradeoffs',
     'invariants',
     'benchFiles',
@@ -80,12 +97,12 @@ const edit = editVerifyPhase({
 });
 const prReview = prReviewPhase({
   subject: 'target',
-  against: ['plan', 'tradeoffs', 'invariants'],
+  against: ['plan', 'accuracyCost', 'memoryCost', 'tradeoffs', 'invariants'],
   edit: 'apply',
   approved: 'reachedTarget',
   stopped: 'reviewStopped',
-  reviewNote: ` The change is an optimization: \`history\` holds what the engine measured each round. A loss of accuracy or behaviour beyond the approved \`tradeoffs\`, or code made hard to change for a small gain, is BLOCKING. ${LOCKED_BENCHMARK}`,
-  reviewReads: ['history', 'tradeoffs', 'benchFiles'],
+  reviewNote: ` The change is an optimization: \`history\` holds what the engine measured each round. A loss of accuracy beyond the approved \`accuracyCost\`, memory or storage beyond \`memoryCost\` (the history has the peak memory and on-disk size the engine measured), behaviour beyond \`tradeoffs\`, or code made hard to change for a small gain, is BLOCKING. ${LOCKED_BENCHMARK}`,
+  reviewReads: ['history', 'accuracyCost', 'memoryCost', 'tradeoffs', 'benchFiles'],
 });
 
 /**
@@ -118,6 +135,8 @@ export const optimize: Pattern = {
     'targetMet',
     'level',
     'hotspots',
+    'accuracyCost',
+    'memoryCost',
     'tradeoffs',
     'reviewDecision',
     'reviewComments',
@@ -235,6 +254,39 @@ export const optimize: Pattern = {
         type: 'number',
         initial: 0.05,
         description: 'Least share a change must improve the metric by to count',
+      },
+      {
+        name: 'buildArtifacts',
+        type: 'string[]',
+        description:
+          'What the build produces and caches the program writes to disk: their size is measured',
+      },
+      {
+        name: 'maxMemoryGrowth',
+        type: 'number',
+        description:
+          'Most the peak memory or the on-disk size may grow over the baseline, as a share (0.1 = +10%); 0: no limit',
+      },
+      { name: 'baselineMemoryKb', type: 'number', description: 'Peak memory before any change' },
+      { name: 'startMemoryKb', type: 'number', description: 'Peak memory when this round started' },
+      { name: 'peakMemoryKb', type: 'number', description: 'Peak memory after the last change' },
+      { name: 'baselineStorageKb', type: 'number', description: 'On-disk size before any change' },
+      {
+        name: 'startStorageKb',
+        type: 'number',
+        description: 'On-disk size when this round started',
+      },
+      { name: 'storageKb', type: 'number', description: 'On-disk size after the last change' },
+      {
+        name: 'accuracyCost',
+        type: 'string',
+        description: 'What the change costs in accuracy, or "none: " and why',
+      },
+      {
+        name: 'memoryCost',
+        type: 'string',
+        description:
+          'What the change costs in memory or storage (RAM, caches, disk), or "none: " and why',
       },
       { name: 'benchPassed', type: 'boolean' },
       { name: 'benchOutput', type: 'string', description: 'The last benchmark, run by the engine' },
@@ -447,6 +499,7 @@ export const optimize: Pattern = {
         'lowerIsBetter',
         'buildCommand',
         'buildReason',
+        'buildArtifacts',
       ],
       retries: 2,
       checks: [
@@ -493,10 +546,13 @@ export const optimize: Pattern = {
         host: 'benchHost',
         reserveCore: 'benchReserveCore',
         build: 'buildCommand',
+        artifacts: 'buildArtifacts',
       },
       output: {
         passed: 'benchPassed',
         value: 'baselineValue',
+        peakMemoryKb: 'baselineMemoryKb',
+        storageKb: 'baselineStorageKb',
         values: 'benchValues',
         spread: 'benchSpread',
         resolution: 'benchResolution',
@@ -556,6 +612,10 @@ export const optimize: Pattern = {
         'benchSpread',
         'benchFiles',
         'benchOutput',
+        'baselineMemoryKb',
+        'baselineStorageKb',
+        'buildArtifacts',
+        'maxMemoryGrowth',
         'targetValue',
       ],
     },
@@ -566,6 +626,8 @@ export const optimize: Pattern = {
       assign: [
         { field: 'startValue', expr: 'baselineValue' },
         { field: 'value', expr: 'baselineValue' },
+        { field: 'startMemoryKb', expr: 'baselineMemoryKb' },
+        { field: 'startStorageKb', expr: 'baselineStorageKb' },
       ],
     },
     {
@@ -688,7 +750,7 @@ export const optimize: Pattern = {
       ...ROUND_VISITS,
       complexityShift: 1,
       directive:
-        'Plan how to remove the cost of the first `hotspots` entry, at the same level as `level`: SYSTEM rebalances work between resources, moves it to the right resource or stops the waiting; ALGORITHMIC removes work with a better algorithm or data structure; MICRO changes the inner loop line by line. Set `solutionLevel` to that level. Aim for the biggest gain for the least effort, and keep the code flexible and maintainable. List the `files`, a step-by-step `plan`, and in `tradeoffs` what the gain costs (accuracy, as when a faster math function is less precise: say whether `target` and `hint` can afford it; memory; maintainability), or "none" and why. In `invariants`, the behaviour that must not change and the tests that prove it. Never plan a change to `benchFiles`: the benchmark is the measure.',
+        'Plan how to remove the cost of the first `hotspots` entry, at the same level as `level`: SYSTEM rebalances work between resources, moves it to the right resource or stops the waiting; ALGORITHMIC removes work with a better algorithm or data structure; MICRO changes the inner loop line by line. Set `solutionLevel` to that level. Aim for the biggest gain for the least effort, and keep the code flexible and maintainable. List the `files` and a step-by-step `plan`. Say what the gain costs: in `accuracyCost`, the accuracy it gives up (as when a faster math function is less precise: say whether `target` and `hint` can afford it), or "none: " and why; in `memoryCost`, the memory or storage it takes (RAM, caches, lookup tables, files on disk), with an estimate against `baselineMemoryKb` and `baselineStorageKb`, or "none: " and why (the engine measures both and refuses growth beyond `maxMemoryGrowth`, 0 being no limit); in `tradeoffs`, any other cost (maintainability), or "none" and why. In `invariants`, the behaviour that must not change and the tests that prove it. Never plan a change to `benchFiles`: the benchmark is the measure.',
       reads: [
         'target',
         'hint',
@@ -698,8 +760,19 @@ export const optimize: Pattern = {
         'profile',
         'history',
         'benchFiles',
+        'baselineMemoryKb',
+        'baselineStorageKb',
+        'maxMemoryGrowth',
       ],
-      writes: ['solutionLevel', 'files', 'plan', 'tradeoffs', 'invariants'],
+      writes: [
+        'solutionLevel',
+        'files',
+        'plan',
+        'accuracyCost',
+        'memoryCost',
+        'tradeoffs',
+        'invariants',
+      ],
       retries: 2,
       checks: [
         {
@@ -709,9 +782,17 @@ export const optimize: Pattern = {
         { expr: 'len(files) > 0', message: 'List the files to change.' },
         { expr: 'len(plan) > 0', message: 'Write the plan.' },
         {
-          expr: 'len(tradeoffs) > 0',
+          expr: 'len(accuracyCost) > 0',
+          message: 'Say what the gain costs in accuracy in accuracyCost, or "none: " and why.',
+        },
+        {
+          expr: 'len(memoryCost) > 0',
           message:
-            'Name what the gain costs (accuracy, memory, maintainability), or "none" and why.',
+            'Say what the gain costs in memory or storage in memoryCost, or "none: " and why.',
+        },
+        {
+          expr: 'len(tradeoffs) > 0',
+          message: 'Name any other cost (maintainability) in tradeoffs, or "none" and why.',
         },
         {
           expr: 'len(invariants) > 0',
@@ -725,7 +806,7 @@ export const optimize: Pattern = {
       label: 'Approve plan',
       ...ROUND_VISITS,
       message:
-        'Review where the time goes, the level, the plan and what it trades away. Approve to let the executor edit; the engine reruns the tests, then the benchmark.',
+        'Review where the time goes, the level, the plan and what it trades away: accuracy, memory and storage. Approve to let the executor edit; the engine reruns the tests, then the benchmark.',
       writes: [],
       shows: [
         'level',
@@ -733,9 +814,14 @@ export const optimize: Pattern = {
         'hotspots',
         'sinkShare',
         'plan',
+        'accuracyCost',
+        'memoryCost',
         'tradeoffs',
         'invariants',
         'startValue',
+        'baselineMemoryKb',
+        'baselineStorageKb',
+        'maxMemoryGrowth',
         'history',
       ],
     },
@@ -805,10 +891,13 @@ export const optimize: Pattern = {
         host: 'benchHost',
         reserveCore: 'benchReserveCore',
         build: 'buildCommand',
+        artifacts: 'buildArtifacts',
       },
       output: {
         passed: 'benchPassed',
         value: 'value',
+        peakMemoryKb: 'peakMemoryKb',
+        storageKb: 'storageKb',
         values: 'benchValues',
         spread: 'benchSpread',
         resolution: 'benchResolution',
@@ -824,7 +913,7 @@ export const optimize: Pattern = {
         { field: 'failureKind', expr: '"NO_GAIN"' },
         {
           field: 'failureReason',
-          expr: 'if(benchPassed, "the benchmark went from " + text(startValue) + " to " + text(value) + ", not better by " + text(minGain) + " of it", "the benchmark failed after the edit: " + benchOutput)',
+          expr: `if(!benchPassed, "the benchmark failed after the edit: " + benchOutput, if(${FASTER}, "faster (" + text(startValue) + " -> " + text(value) + "), but it grows the footprint beyond maxMemoryGrowth (" + text(maxMemoryGrowth) + " of the baseline): peak memory " + text(baselineMemoryKb) + " -> " + text(peakMemoryKb) + " KB, on disk " + text(baselineStorageKb) + " -> " + text(storageKb) + " KB", "the benchmark went from " + text(startValue) + " to " + text(value) + ", not better by " + text(minGain) + " of it"))`,
         },
       ],
     },
@@ -841,7 +930,7 @@ export const optimize: Pattern = {
       assign: [
         {
           field: 'history',
-          expr: `append(history, "round " + text(rounds + 1) + " · " + level + " · " + text(startValue) + " -> " + if(${BELOW_RESOLUTION}, "below " + text(benchResolution) + " (what the benchmark can show)", text(value)))`,
+          expr: `append(history, "round " + text(rounds + 1) + " · " + level + " · " + text(startValue) + " -> " + if(${BELOW_RESOLUTION}, "below " + text(benchResolution) + " (what the benchmark can show)", text(value)) + ${FOOTPRINT_HISTORY})`,
         },
         { field: 'targetMet', expr: TARGET_MET },
         { field: 'failureKind', expr: '""' },
@@ -863,6 +952,8 @@ export const optimize: Pattern = {
       assign: [
         { field: 'rounds', expr: 'rounds + 1' },
         { field: 'startValue', expr: 'value' },
+        { field: 'startMemoryKb', expr: 'peakMemoryKb' },
+        { field: 'startStorageKb', expr: 'storageKb' },
         { field: 'attempts', expr: '0' },
         { field: 'detectGaps', expr: '[]' },
       ],
@@ -990,6 +1081,7 @@ export const optimize: Pattern = {
           lowerIsBetter: true,
           buildCommand: '',
           buildReason: 'none: the game runs its JavaScript from source under node, as it ships',
+          buildArtifacts: [],
         },
         verdict: v('benchmark written'),
       }),
@@ -1019,7 +1111,9 @@ export const optimize: Pattern = {
           solutionLevel: 'ALGORITHMIC',
           files: ['src/particles.ts'],
           plan: '1. bucket particles in a uniform grid each frame\n2. collide() only checks neighbouring cells',
-          tradeoffs: ['memory: one grid of 64x64 cells (about 40 KB); results stay exact'],
+          accuracyCost: 'none: the grid finds every colliding pair; results stay exact',
+          memoryCost: 'one grid of 64x64 cells, about 40 KB on a 52 MB peak (+0.1%)',
+          tradeoffs: ['none: the grid is a small, well-known structure'],
           invariants: ['every colliding pair is still found: src/particles.test.ts'],
         },
         verdict: v('planned'),
@@ -1050,6 +1144,8 @@ export const optimize: Pattern = {
         values: [48.2, 47.9, 48.6, 48.1, 48.4],
         spread: 0.0145,
         resolution: 0.01,
+        peakMemoryKb: 52_000,
+        storageKb: 0,
         output: '5 runs: median 48.2, spread 1%',
         command: 'node bench/explosion.js',
       }),
@@ -1093,6 +1189,8 @@ export const optimize: Pattern = {
         values: [21.5, 21.3, 21.9, 21.4, 21.6],
         spread: 0.0279,
         resolution: 0.01,
+        peakMemoryKb: 52_040,
+        storageKb: 0,
         output: '5 runs: median 21.5, spread 3%',
         command: 'node bench/explosion.js',
       }),

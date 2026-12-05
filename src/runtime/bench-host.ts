@@ -6,6 +6,7 @@
  * is copied to it. The host only measures: nothing played there can push (noPushEnv).
  */
 import { createHash } from 'node:crypto';
+import { PEAK_MEMORY_MARK, STORAGE_MARK } from '../core/bench.js';
 
 /** Printed after each remote run: its wall-clock nanoseconds, measured over there. */
 const ELAPSED_MARK = '__SYMPHONY_ELAPSED_NS=';
@@ -17,6 +18,20 @@ const ELAPSED_LINE = new RegExp(`^${ELAPSED_MARK}(\\d+)[ \\t]*$`, 'm');
 
 /** One argument for a POSIX shell, whatever it contains. */
 export const shellQuote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * Run `command` under /usr/bin/time so it reports its peak memory: GNU time (Linux) prints
+ * the mark, BSD time (macOS) its report; without either it runs as it is.
+ */
+export function withPeakMemory(command: string): string {
+  const q = shellQuote(command);
+  return `if /usr/bin/time -f %M true >/dev/null 2>&1; then /usr/bin/time -f '${PEAK_MEMORY_MARK}%M' sh -c ${q}; elif /usr/bin/time -l true >/dev/null 2>&1; then /usr/bin/time -l sh -c ${q}; else sh -c ${q}; fi`;
+}
+
+/** The on-disk size of `paths` (files or folders), in KB; missing ones count as 0. */
+export function storageCommand(paths: readonly string[]): string {
+  return `du -sk -- ${paths.map(shellQuote).join(' ')} 2>/dev/null | awk '{ s += $1 } END { print "${STORAGE_MARK}" s + 0 }'`;
+}
 
 /** A machine to benchmark on: `ssh:<host or ~/.ssh/config alias>` or `codespace:<name>`. */
 export interface RemoteHost {

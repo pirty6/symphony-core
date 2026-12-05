@@ -223,6 +223,28 @@ describe('bench.run', () => {
     });
   });
 
+  it('reports the peak memory of the runs, and keeps it out of the output', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'node -e "Buffer.alloc(64e6, 1); console.log(\'done\')"', runs: 1, warmup: 0 },
+      ctx(dir()),
+    );
+    expect(r.peakMemoryKb).toBeGreaterThan(64_000);
+    expect(r.output).toMatch(/peak memory \d+ KB\ndone$/);
+  });
+
+  it('measures what the build leaves on disk', async () => {
+    const r = await tool('bench.run').run(
+      {
+        command: 'true',
+        build: 'mkdir -p out && head -c 65536 /dev/zero > out/bin',
+        artifacts: ['out'],
+        runs: 1,
+      },
+      ctx(dir()),
+    );
+    expect(r.storageKb).toBeGreaterThanOrEqual(64);
+  });
+
   it('runs nothing for a remote caller', async () => {
     const r = await tool('bench.run').run(
       { command: 'node -e "0"' },

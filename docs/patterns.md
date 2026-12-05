@@ -574,9 +574,15 @@ are still the oracle for behaviour.
    A lower level needs `ruledOut` evidence for each higher one. A sink under `minSinkShare` %
    of the benchmark is not optimized.
 4. **Plan the solution at the same level** (the engine checks `solutionLevel == level`). The
-   plan names its `tradeoffs`, such as a faster but less precise math function. **👤 Approve** it.
-5. **Edit and verify**, then the engine **measures** again. A change that is not better by
-   `minGain` goes back to editing (bounded). If the target (`targetValue`; 0 means one
+   plan says what the gain costs: `accuracyCost` (a faster but less precise math function),
+   `memoryCost` (RAM, caches, lookup tables, files on disk) and other `tradeoffs`
+   (maintainability), each "none" with a reason if so. **👤 Approve** it. The review blocks a
+   cost beyond what was approved.
+5. **Edit and verify**, then the engine **measures** again: the metric, the **peak memory** of
+   each run (`/usr/bin/time`, where the machine has it) and the **on-disk size** of
+   `buildArtifacts` (what the build and the program leave on disk). The history records all three
+   for every round. A change that is not better by `minGain`, or that grows peak memory or on-disk
+   size beyond `maxMemoryGrowth` of the baseline (0 is no limit), goes back to editing (bounded). If the target (`targetValue`; 0 means one
    improving round) is not met, another round starts from the new numbers, up to `maxRounds`.
 6. **PR review**, with each round's measured `history`. It ends *success* when the target is
    met and *partial* when it is faster but short of the target.

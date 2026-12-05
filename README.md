@@ -672,9 +672,10 @@ hash identically. A failure is triaged before retrying:
   the one the benchmark step picks as the best measure of the target (with its reason), on the
   build that ships (never a debug build), here or on another machine you name
   (`benchHost`: `ssh:<host>` or `codespace:<name>`), which you approve and which is then locked + top-down **detection** (system, then algorithmic, then micro; a sink under
-  `minSinkShare` % is left alone) + a plan **at the same level** that names its trade-offs (such
-  as accuracy) + edit and verify + **re-measure**. A change that is not faster by `minGain` goes
-  back to editing; rounds repeat until `targetValue` is met, up to `maxRounds`. See
+  `minSinkShare` % is left alone) + a plan **at the same level** that states what it costs in
+  accuracy and in memory or storage + edit and verify + **re-measure** (the metric, peak memory and
+  on-disk size). A change that is not faster by `minGain`, or grows memory beyond
+  `maxMemoryGrowth`, goes back to editing; rounds repeat until `targetValue` is met, up to `maxRounds`. See
   [docs/patterns.md](docs/patterns.md#optimize).
 - **implement** = a green baseline + competing approaches (including "it already exists") +
   evidence from the code + a **design with acceptance criteria** and the tests that will prove

@@ -64,6 +64,43 @@ export function readingFrom(output: string, pattern: string): Reading | undefine
   return { value: Number(number[0]), resolution: Number(`1e${exponent - decimals}`) };
 }
 
+/** Printed by GNU time (Linux) after a run: its peak memory, in KB. */
+export const PEAK_MEMORY_MARK = '__SYMPHONY_PEAK_KB=';
+/** Printed after measuring the files a build and the program leave on disk, in KB. */
+export const STORAGE_MARK = '__SYMPHONY_STORAGE_KB=';
+
+const GNU_PEAK = new RegExp(`^${PEAK_MEMORY_MARK}(\\d+)[ \\t]*\\n?`, 'm');
+/** GNU time names a failed command; the run's own output already says how it failed. */
+const GNU_EXIT = /^Command exited with non-zero status \d+\n?/m;
+/** BSD time -l (macOS): a times line, then one counter per line; the peak is in bytes. */
+const BSD_REPORT =
+  /^\s*[\d.]+ real\s+[\d.]+ user\s+[\d.]+ sys\n(?:[ \t]*\d+[ \t]+[a-z][a-z ]*(?:\n|$))+/m;
+const BSD_PEAK = /(\d+)[ \t]+maximum resident set size/;
+const STORAGE_LINE = new RegExp(`^${STORAGE_MARK}(\\d+)[ \\t]*\\n?`, 'm');
+
+export interface Measured {
+  /** The run's own output, without what the measuring printed. */
+  readonly raw: string;
+  readonly peakKb?: number;
+}
+
+/** A run's peak memory from what GNU or BSD time printed, taken out of its output. */
+export function peakMemoryFrom(raw: string): Measured {
+  const gnu = GNU_PEAK.exec(raw);
+  if (gnu)
+    return { raw: raw.replace(GNU_PEAK, '').replace(GNU_EXIT, '').trim(), peakKb: Number(gnu[1]) };
+  const bsd = BSD_REPORT.exec(raw);
+  const bytes = bsd && BSD_PEAK.exec(bsd[0]);
+  if (!bytes) return { raw };
+  return { raw: raw.replace(BSD_REPORT, '').trim(), peakKb: Math.round(Number(bytes[1]) / 1024) };
+}
+
+/** The on-disk size measured after the runs, in KB, or undefined when it was not printed. */
+export function storageFrom(raw: string): number | undefined {
+  const line = STORAGE_LINE.exec(raw);
+  return line ? Number(line[1]) : undefined;
+}
+
 /** The value at share `p` of sorted samples, interpolated between neighbours. */
 const quantile = (sorted: readonly number[], p: number): number => {
   const at = (sorted.length - 1) * p;

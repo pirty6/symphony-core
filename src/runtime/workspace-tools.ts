@@ -8,7 +8,9 @@ import {
   metricFrom,
   readingFrom,
   summarize,
+  peakMemoryFrom,
   PRIVILEGED_COMMAND,
+  storageFrom,
   WALL_CLOCK_RESOLUTION,
   type Reading,
 } from '../core/bench.js';
@@ -23,7 +25,9 @@ import {
   remoteDir,
   remoteElapsed,
   runCommandOn,
+  storageCommand,
   syncCommand,
+  withPeakMemory,
   buildCommandOn,
   type Isolation,
   type RemoteHost,
@@ -223,6 +227,10 @@ export type BenchResult = {
   readonly spread: number;
   /** The last digit the metric was printed to: a smaller change cannot show. */
   readonly resolution: number;
+  /** The median peak memory of the runs, in KB (0: the machine could not say). */
+  readonly peakMemoryKb: number;
+  /** The size of the build's and the program's files on disk after the runs, in KB (0: none named). */
+  readonly storageKb: number;
   readonly output: string;
   readonly command: string;
 };
@@ -240,6 +248,8 @@ type BenchPlan = {
   readonly isolation: Isolation;
   /** Builds the code under test where it is measured, before every measurement; empty: none. */
   readonly build: string;
+  /** What the build and the program leave on disk: their size is measured after the runs. */
+  readonly artifacts: readonly string[];
 };
 
 const runCount = (value: unknown, fallback: number, min: number): number =>
@@ -257,6 +267,7 @@ function benchPlan(args: Readonly<Record<string, unknown>>): BenchPlan {
     host: typeof args.host === 'string' ? args.host.trim() : '',
     isolation: args.reserveCore === true ? 'reserved' : 'pinned',
     build: typeof args.build === 'string' ? args.build.trim() : '',
+    artifacts: stringList(args.artifacts),
   };
 }
 
@@ -266,6 +277,8 @@ const benchFailed = (command: string, output: string): BenchResult => ({
   values: [],
   spread: 0,
   resolution: 0,
+  peakMemoryKb: 0,
+  storageKb: 0,
   output,
   command,
 });
@@ -350,10 +363,18 @@ async function buildOn(host: BenchHost, plan: BenchPlan, ctx: ToolContext): Prom
     : '';
 }
 
+/** The on-disk size of what the build and the program left, after the runs (0: none named). */
+async function storageOn(host: BenchHost, plan: BenchPlan): Promise<number> {
+  if (plan.artifacts.length === 0) return 0;
+  return storageFrom((await host.play(storageCommand(plan.artifacts))).raw) ?? 0;
+}
+
 type Played = {
   readonly samples: readonly number[];
   /** The coarsest resolution any run printed. */
   readonly resolution: number;
+  /** Each measured run's peak memory in KB, where the machine could say. */
+  readonly peaks: readonly number[];
   readonly output: string;
 };
 
@@ -364,10 +385,13 @@ async function playRuns(
   ctx: ToolContext,
 ): Promise<Played | string> {
   const samples: number[] = [];
+  const peaks: number[] = [];
   let resolution = 0;
   let output = '';
   for (let i = 0; i < plan.warmup + plan.runs; i++) {
-    const run = await host.play(plan.command);
+    const played = await host.play(withPeakMemory(plan.command));
+    const { raw, peakKb } = peakMemoryFrom(played.raw);
+    const run = { ...played, raw };
     output = normalizeOutput(run.raw, ctx.workspace);
     const label = i < plan.warmup ? `warm-up ${i + 1}` : `run ${i - plan.warmup + 1}`;
     if (run.failure) return `${label}: ${run.failure}\n${output}`.trim();
@@ -377,8 +401,9 @@ async function playRuns(
     if (i < plan.warmup) continue;
     samples.push(sample.value);
     resolution = Math.max(resolution, sample.resolution);
+    if (peakKb !== undefined) peaks.push(peakKb);
   }
-  return { samples, resolution, output };
+  return { samples, resolution, peaks, output };
 }
 
 /**
@@ -404,13 +429,24 @@ export async function runBenchmark(
   const played = await playRuns(host, plan, ctx);
   if (typeof played === 'string') return benchFailed(plan.command, played);
   const { value, values, spread, range } = summarize(played.samples);
-  const summary = `${plan.runs} runs on ${host.label}: median ${value} (printed to ${played.resolution}), spread ${percent(spread)} (middle half), range ${percent(range)}`;
+  const peakMemoryKb = played.peaks.length > 0 ? summarize(played.peaks).value : 0;
+  const storageKb = await storageOn(host, plan);
+  const footprint = [
+    ...(peakMemoryKb > 0 ? [`peak memory ${peakMemoryKb} KB`] : []),
+    ...(plan.artifacts.length > 0 ? [`on disk ${storageKb} KB`] : []),
+  ];
+  const summary = [
+    `${plan.runs} runs on ${host.label}: median ${value} (printed to ${played.resolution}), spread ${percent(spread)} (middle half), range ${percent(range)}`,
+    ...footprint,
+  ].join(', ');
   return {
     passed: true,
     value,
     values,
     spread,
     resolution: played.resolution,
+    peakMemoryKb,
+    storageKb,
     output: `${summary}\n${played.output}`.trim(),
     command: plan.command,
   };
@@ -719,8 +755,18 @@ export function workspaceTools(): ToolSpec[] {
     {
       name: 'bench.run',
       description:
-        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `build` runs first, untimed, on the same machine; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), resolution (the last digit the metric was printed to), output, command }.',
-      outputs: ['passed', 'value', 'values', 'spread', 'resolution', 'output', 'command'],
+        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `build` runs first, untimed, on the same machine; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), resolution (the last digit the metric was printed to), peakMemoryKb (median peak memory of the runs), storageKb (on-disk size of `artifacts` after the runs), output, command }.',
+      outputs: [
+        'passed',
+        'value',
+        'values',
+        'spread',
+        'resolution',
+        'peakMemoryKb',
+        'storageKb',
+        'output',
+        'command',
+      ],
       run: runBenchmark,
     },
     {

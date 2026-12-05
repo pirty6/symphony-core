@@ -27,14 +27,18 @@ function play(over: Partial<DemoScript> = {}, context: Record<string, unknown> =
 
 /** What the demo's benchmark step writes. */
 const designed = demo.agents!.designBench!({}, 1).updates;
+/** What the demo's plan step writes. */
+const planned = demo.agents!.planFix!({}, 1).updates;
 
 /** The benchmark as the engine reports it, with a median of `value`. */
-const bench = (value: number, spread = 0.01, resolution = 0.01) => ({
+const bench = (value: number, spread = 0.01, resolution = 0.01, peakMemoryKb = 0) => ({
   passed: true,
   value,
   values: [value],
   spread,
   resolution,
+  peakMemoryKb,
+  storageKb: 0,
   output: `5 runs: median ${value}`,
   command: 'node bench/explosion.js',
 });
@@ -52,7 +56,9 @@ describe('optimize', () => {
     expect(end).toBe('optimized');
     expect(ran('measureBaseline')).toBe(1);
     expect(ran('measure')).toBe(1);
-    expect(state.history).toEqual(['round 1 · ALGORITHMIC · 48.2 -> 21.5']);
+    expect(state.history).toEqual([
+      'round 1 · ALGORITHMIC · 48.2 -> 21.5 · peak memory 52000 -> 52040 KB',
+    ]);
     expect(state.targetMet).toBe(true);
   });
 
@@ -139,6 +145,36 @@ describe('optimize', () => {
     const { ran, state } = play({ tools: { measureBaseline: () => bench(1.3, 0.01, 0.1) } });
     expect(ran('approveBench')).toBe(0);
     expect(state.benchProblem).toMatch(/^the baseline reads 1.3 printed to 0.1/);
+  });
+
+  it('counts a faster change that grows memory beyond the limit as no gain', () => {
+    const { ran, end, state } = play(
+      { tools: { captureDiff: freshEdits(), measure: () => bench(21.5, 0.01, 0.01, 70_000) } },
+      { maxMemoryGrowth: 0.1 },
+    );
+    expect(end).toBe('noGain');
+    expect(ran('record')).toBe(0);
+    expect(state.failureReason).toMatch(
+      /^faster \(48.2 -> 21.5\), but .* peak memory 52000 -> 70000 KB/,
+    );
+  });
+
+  it('lets memory grow without a limit unless one is set', () => {
+    const { end } = play({ tools: { measure: () => bench(21.5, 0.01, 0.01, 70_000) } });
+    expect(end).toBe('optimized');
+  });
+
+  it('refuses a plan that does not say what it costs in memory', () => {
+    const { ran, end } = play({
+      agents: {
+        planFix: () => ({
+          updates: { ...planned, memoryCost: '' },
+          verdict: { outcome: 'applied', confidence: 0.9, shouldTerminate: false, reason: 'x' },
+        }),
+      },
+    });
+    expect(end).toBe('planFix');
+    expect(ran('apply')).toBe(0);
   });
 
   it('refuses a micro detection that skipped the system and algorithmic levels', () => {

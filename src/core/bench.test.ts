@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { metricFrom, readingFrom, summarize } from './bench.js';
+import { metricFrom, peakMemoryFrom, readingFrom, storageFrom, summarize } from './bench.js';
 
 describe('metricFrom', () => {
   it('reads the capture group of the last match: the final result, not a warm-up line', () => {
@@ -35,6 +35,40 @@ describe('readingFrom', () => {
 
   it('reads the resolution of scientific notation from its exponent', () => {
     expect(readingFrom('t=1.5e-6 s', 't=(\\S+) s')?.resolution).toBe(1e-7);
+  });
+});
+
+describe('peakMemoryFrom', () => {
+  // GNU time on the Tenstorrent machine: the failed-command line arrives before the output.
+  it('reads the peak GNU time printed and takes its lines out', () => {
+    expect(
+      peakMemoryFrom('Command exited with non-zero status 3\nout\n__SYMPHONY_PEAK_KB=1864'),
+    ).toEqual({
+      raw: 'out',
+      peakKb: 1864,
+    });
+  });
+
+  // BSD time -l on macOS prints the peak in bytes, among its other counters.
+  it('reads the peak BSD time printed, in bytes, and takes its report out', () => {
+    const report = [
+      'out',
+      '        0.00 real         0.00 user         0.00 sys',
+      '             1982464  maximum resident set size',
+      '                   0  average shared memory size',
+      '             1212728  peak memory footprint',
+    ].join('\n');
+    expect(peakMemoryFrom(report)).toEqual({ raw: 'out', peakKb: 1936 });
+  });
+
+  it('leaves output with no measure as it is', () => {
+    expect(peakMemoryFrom('out')).toEqual({ raw: 'out' });
+  });
+});
+
+describe('storageFrom', () => {
+  it('reads the on-disk size measured after the runs', () => {
+    expect(storageFrom('__SYMPHONY_STORAGE_KB=32')).toBe(32);
   });
 });
 
