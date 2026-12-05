@@ -536,7 +536,9 @@ are still the oracle for behaviour.
    that duration is the problem. A metric you give is kept. It also works out whether the code
    is built at all (compiled, bundled, or run from source) and benchmarks the configuration that
    ships, with optimizations on, never a debug build. A debug build runs slower, and slower in
-   different places. The choice is recorded in `build`, and a build you give is kept. If the
+   different places. The choice is `buildCommand` (with its reason in `buildReason`), and a build
+   command you give is kept. The engine runs it before every measurement, untimed, on the machine
+   that measures, so every re-measure benchmarks the edited code as built to ship. If the
    middle half of the runs differ by more than `maxSpread`, the benchmark is sent back to control
    its environment (bounded). One outlier does not count against it, just as it does not move
    the median; the full range stays in the record. On a busy machine, name another one in

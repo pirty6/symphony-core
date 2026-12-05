@@ -198,6 +198,25 @@ describe('bench.run', () => {
     expect(r).toMatchObject({ passed: true, values: [expect.any(Number), expect.any(Number)] });
   });
 
+  it('builds before measuring, and the runs measure what it built', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'cat out.txt', build: "echo 'frame: 7 ms' > out.txt", metric: FRAME, runs: 2 },
+      ctx(dir()),
+    );
+    expect(r).toMatchObject({ passed: true, values: [7, 7] });
+  });
+
+  it('measures nothing when the build fails, and says it was the build', async () => {
+    const r = await tool('bench.run').run(
+      { command: 'true', build: 'exit 4', runs: 2 },
+      ctx(dir()),
+    );
+    expect(r).toMatchObject({
+      passed: false,
+      output: expect.stringMatching(/^build \(exit 4\): exit code 4/),
+    });
+  });
+
   it('runs nothing for a remote caller', async () => {
     const r = await tool('bench.run').run(
       { command: 'node -e "0"' },

@@ -32,7 +32,7 @@ const CHOOSE_METRIC =
  * benchmark and the profile use the shipped configuration.
  */
 const CHOOSE_BUILD =
-  'If `givenBuild` is set, build exactly that way. Otherwise find out whether the code under test is built before it runs (a compiler, a bundler or a release flag: Makefile, CMake, Cargo, go build, dotnet -c Release, a production bundle, NODE_ENV=production) or runs from source with no build step, and how it is built when it ships. Benchmark that configuration, optimizations on (e.g. -O2, --release, -c Release): never a debug build unless a debug build is what ships, since it runs slower and slows down in other places. Write `build`: the build command and flags the benchmark uses and why that is how it ships, or "none: " and why when the code runs from source.';
+  'If `givenBuild` is set, build exactly that way. Otherwise find out whether the code under test is built before it runs (a compiler, a bundler or a release flag: Makefile, CMake, Cargo, go build, dotnet -c Release, a production bundle, NODE_ENV=production) or runs from source with no build step, and how it is built when it ships. Benchmark that configuration, optimizations on (e.g. -O2, --release, -c Release): never a debug build unless a debug build is what ships, since it runs slower and slows down in other places. Write `buildCommand`: the command that builds it that way (e.g. "make", "cc -O2 -o bench/fib bench/fib.c fib.c"), empty only when the code runs from source; and `buildReason`: why that is how it ships, or why there is no build. The engine runs `buildCommand` itself before every measurement, on the machine that measures, which may be another one (`benchHost`) with a copy of the source files and none of their build output: `benchCommand` runs what `buildCommand` produced and never builds. Put build output where git ignores it (add it to .gitignore).';
 
 /** Profile and plan run once per round, and again for each rediagnosis. */
 const ROUND_VISITS = { maxVisits: 10, visitsFrom: 'maxRounds + maxDiagnoses + 2' } as const;
@@ -135,10 +135,15 @@ export const optimize: Pattern = {
           'Regular expression for the number the benchmark prints, first group (empty: the benchmark step picks the metric that best measures the target)',
       },
       {
-        name: 'build',
+        name: 'buildCommand',
         type: 'string',
         description:
-          'How the code is built for the benchmark (empty: the benchmark step finds out whether there is a build and how it ships)',
+          'Command that builds the code the way it ships, run by the engine before every measurement on the machine that measures (empty: the benchmark step finds out whether there is a build)',
+      },
+      {
+        name: 'buildReason',
+        type: 'string',
+        description: 'Why that is how the code ships, or why it has no build',
       },
       {
         name: 'givenBuild',
@@ -359,7 +364,7 @@ export const optimize: Pattern = {
       label: 'Note what was given',
       assign: [
         { field: 'givenMetric', expr: 'metric' },
-        { field: 'givenBuild', expr: 'build' },
+        { field: 'givenBuild', expr: 'buildCommand' },
       ],
     },
     {
@@ -378,7 +383,8 @@ export const optimize: Pattern = {
         'metricName',
         'lowerIsBetter',
         'givenBuild',
-        'build',
+        'buildCommand',
+        'benchHost',
         'benchProblem',
       ],
       writes: [
@@ -389,7 +395,8 @@ export const optimize: Pattern = {
         'metricName',
         'metricReason',
         'lowerIsBetter',
-        'build',
+        'buildCommand',
+        'buildReason',
       ],
       retries: 2,
       checks: [
@@ -411,12 +418,12 @@ export const optimize: Pattern = {
           message: 'Keep the metric that was given: givenMetric.',
         },
         {
-          expr: 'len(build) > 0',
+          expr: 'len(buildReason) > 0',
           message:
-            'Say how the code is built for the benchmark and why that is how it ships, or "none: " and why.',
+            'Say in buildReason why buildCommand is how the code ships, or why it has no build.',
         },
         {
-          expr: 'empty(givenBuild) || build == givenBuild',
+          expr: 'empty(givenBuild) || buildCommand == givenBuild',
           message: 'Keep the build that was given: givenBuild.',
         },
       ],
@@ -435,6 +442,7 @@ export const optimize: Pattern = {
         timeoutMs: 'benchTimeoutMs',
         host: 'benchHost',
         reserveCore: 'benchReserveCore',
+        build: 'buildCommand',
       },
       output: {
         passed: 'benchPassed',
@@ -487,7 +495,8 @@ export const optimize: Pattern = {
         'metricName',
         'metricReason',
         'lowerIsBetter',
-        'build',
+        'buildCommand',
+        'buildReason',
         'scenario',
         'benchCommand',
         'metric',
@@ -523,12 +532,12 @@ export const optimize: Pattern = {
       label: 'Gather data',
       ...ROUND_VISITS,
       directive:
-        'Find out where the cost `metricName` measures goes (time, memory, I/O…), from the big picture down. Run `benchCommand` under a profiler or with instrumentation that fits the stack (e.g. node --cpu-prof, perf, py-spy, dotnet-trace, a GPU frame capture). Profile the same `build` (adding debug symbols such as -g is fine; turning optimizations off is not). Never change project files: put scripts and profiles in the scratch folder of the run. Cover three levels: SYSTEM (how busy each resource is: CPU cores, GPU, memory, disk, network; whether the work is balanced between them; whether each task runs on the right resource, and time spent waiting), ALGORITHMIC (the phases and functions that take the most time and the work they do: repeated or needless work, complexity, data structures) and MICRO (the hottest lines of the hottest inner loops). Write in `profile` each command you ran and the numbers it gave, as shares of that cost. If `detectGaps` is set, the last plan did not hold: gather the data it says was missing.',
+        'Find out where the cost `metricName` measures goes (time, memory, I/O…), from the big picture down. Run `benchCommand` under a profiler or with instrumentation that fits the stack (e.g. node --cpu-prof, perf, py-spy, dotnet-trace, a GPU frame capture). Profile the same build (`buildCommand`) (adding debug symbols such as -g is fine; turning optimizations off is not). Never change project files: put scripts and profiles in the scratch folder of the run. Cover three levels: SYSTEM (how busy each resource is: CPU cores, GPU, memory, disk, network; whether the work is balanced between them; whether each task runs on the right resource, and time spent waiting), ALGORITHMIC (the phases and functions that take the most time and the work they do: repeated or needless work, complexity, data structures) and MICRO (the hottest lines of the hottest inner loops). Write in `profile` each command you ran and the numbers it gave, as shares of that cost. If `detectGaps` is set, the last plan did not hold: gather the data it says was missing.',
       reads: [
         'target',
         'scenario',
         'metricName',
-        'build',
+        'buildCommand',
         'benchCommand',
         'benchOutput',
         'history',
@@ -679,6 +688,7 @@ export const optimize: Pattern = {
         timeoutMs: 'benchTimeoutMs',
         host: 'benchHost',
         reserveCore: 'benchReserveCore',
+        build: 'buildCommand',
       },
       output: {
         passed: 'benchPassed',
@@ -849,7 +859,8 @@ export const optimize: Pattern = {
           metricReason:
             'A frame-rate drop is felt as long frames; frame time falls in proportion to the work removed, fps does not',
           lowerIsBetter: true,
-          build: 'none: the game runs its JavaScript from source under node, as it ships',
+          buildCommand: '',
+          buildReason: 'none: the game runs its JavaScript from source under node, as it ships',
         },
         verdict: v('benchmark written'),
       }),

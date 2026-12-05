@@ -16,6 +16,7 @@ import {
   remoteElapsed,
   runCommandOn,
   syncCommand,
+  buildCommandOn,
   type Isolation,
   type RemoteHost,
 } from './bench-host.js';
@@ -218,6 +219,8 @@ type BenchPlan = {
   readonly host: string;
   /** How a run on another machine is kept apart from that machine's other work. */
   readonly isolation: Isolation;
+  /** Builds the code under test where it is measured, before every measurement; empty: none. */
+  readonly build: string;
 };
 
 const runCount = (value: unknown, fallback: number, min: number): number =>
@@ -234,6 +237,7 @@ function benchPlan(args: Readonly<Record<string, unknown>>): BenchPlan {
     timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : BENCH_TIMEOUT_MS,
     host: typeof args.host === 'string' ? args.host.trim() : '',
     isolation: args.reserveCore === true ? 'reserved' : 'pinned',
+    build: typeof args.build === 'string' ? args.build.trim() : '',
   };
 }
 
@@ -265,11 +269,14 @@ const sampleOf = (run: Execution, metric: string): number | undefined =>
 type BenchHost = {
   /** Said with the result, so the record shows where it was measured. */
   readonly label: string;
+  /** Builds the code under test there, untimed, before the runs. */
+  readonly build: () => Promise<Execution>;
   readonly play: () => Promise<Execution>;
 };
 
 const localHost = (plan: BenchPlan, ctx: ToolContext): BenchHost => ({
   label: `this machine: ${cpus().length} cores, load ${loadavg()[0]!.toFixed(1)}`,
+  build: () => execute(plan.build, ctx, plan.timeoutMs),
   play: () => execute(plan.command, ctx, plan.timeoutMs),
 });
 
@@ -290,6 +297,7 @@ async function remoteHost(
     return `copying the workspace to ${describeHost(host)}: ${sync.failure}\n${normalizeOutput(sync.raw)}`.trim();
   return {
     label: `${describeHost(host)}: ${sync.raw.trim().split('\n').at(-1)!.trim()}, ${ISOLATION_LABEL[plan.isolation]}`,
+    build: () => execute(buildCommandOn(host, dir, plan), ctx, plan.timeoutMs),
     play: async () => {
       const run = await execute(runCommandOn(host, dir, plan), ctx, plan.timeoutMs);
       const timed = remoteElapsed(run.raw);
@@ -308,6 +316,15 @@ async function hostFor(plan: BenchPlan, ctx: ToolContext): Promise<BenchHost | s
   if (!plan.host) return localHost(plan, ctx);
   const host = parseHost(plan.host);
   return typeof host === 'string' ? host : remoteHost(host, plan, ctx);
+}
+
+/** Why building the code where it is measured failed, or empty (also when nothing is built). */
+async function buildOn(host: BenchHost, plan: BenchPlan, ctx: ToolContext): Promise<string> {
+  if (!plan.build) return '';
+  const run = await host.build();
+  return run.failure
+    ? `build (${plan.build}): ${run.failure}\n${normalizeOutput(run.raw, ctx.workspace)}`.trim()
+    : '';
 }
 
 type Played = { readonly samples: readonly number[]; readonly output: string };
@@ -351,6 +368,8 @@ export async function runBenchmark(
   if (problem) return benchFailed(plan.command, problem);
   const host = await hostFor(plan, ctx);
   if (typeof host === 'string') return benchFailed(plan.command, host);
+  const built = await buildOn(host, plan, ctx);
+  if (built) return benchFailed(plan.command, built);
   const played = await playRuns(host, plan, ctx);
   if (typeof played === 'string') return benchFailed(plan.command, played);
   const { value, values, spread, range } = summarize(played.samples);
@@ -606,7 +625,7 @@ export function workspaceTools(): ToolSpec[] {
     {
       name: 'bench.run',
       description:
-        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
+        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `build` runs first, untimed, on the same machine; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
       outputs: ['passed', 'value', 'values', 'spread', 'output', 'command'],
       run: runBenchmark,
     },

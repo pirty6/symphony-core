@@ -9,7 +9,11 @@ import { createHash } from 'node:crypto';
 
 /** Printed after each remote run: its wall-clock nanoseconds, measured over there. */
 const ELAPSED_MARK = '__SYMPHONY_ELAPSED_NS=';
-const ELAPSED_LINE = new RegExp(`\\n?${ELAPSED_MARK}(\\d+)\\s*$`);
+/**
+ * The mark's line, wherever it lands: ssh carries stderr apart from stdout, so a run's
+ * errors can arrive after it.
+ */
+const ELAPSED_LINE = new RegExp(`^${ELAPSED_MARK}(\\d+)[ \\t]*$`, 'm');
 
 /** One argument for a POSIX shell, whatever it contains. */
 export const shellQuote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
@@ -133,6 +137,18 @@ export function noPushEnv(): string {
   ].join(' ');
 }
 
+/** Build the code in the copied workspace, untimed, under the same limits as a run. */
+export function buildCommandOn(
+  host: RemoteHost,
+  dir: string,
+  run: RemoteRun & { readonly build: string },
+): string {
+  return onHost(
+    host,
+    `cd ${shellQuote(dir)} || exit 1; ${noPushEnv()} ${timeLimit(run)} sh -c ${shellQuote(run.build)}`,
+  );
+}
+
 /** One run of the benchmark on a host. */
 export interface RemoteRun {
   readonly command: string;
@@ -147,14 +163,16 @@ export interface RemoteRun {
 /** Seconds a stopped run gets to end before it is killed. */
 const KILL_AFTER_S = 5;
 
+const timeLimit = (run: RemoteRun): string =>
+  `timeout -k ${KILL_AFTER_S} ${Math.ceil(run.timeoutMs / 1000)}`;
+
 /**
  * Run the command in the copied workspace (not a git repository), kept apart as `isolation`
  * says, timed on the host, keeping its exit code, with nothing that could push (noPushEnv).
  */
 export function runCommandOn(host: RemoteHost, dir: string, run: RemoteRun): string {
   const setUp = [LOCK, PICK_CORE, PIN, ...(run.isolation === 'reserved' ? [RESERVE] : [])];
-  const limit = `timeout -k ${KILL_AFTER_S} ${Math.ceil(run.timeoutMs / 1000)}`;
-  const timed = `cd ${shellQuote(dir)} || exit 1; start=$(date +%s%N); ${noPushEnv()} $pin $norand ${limit} sh -c ${shellQuote(run.command)}; status=$?; end=$(date +%s%N); echo; echo ${ELAPSED_MARK}$((end - start)); exit $status`;
+  const timed = `cd ${shellQuote(dir)} || exit 1; start=$(date +%s%N); ${noPushEnv()} $pin $norand ${timeLimit(run)} sh -c ${shellQuote(run.command)}; status=$?; end=$(date +%s%N); echo; echo ${ELAPSED_MARK}$((end - start)); exit $status`;
   return onHost(host, [...setUp, timed].join('; '));
 }
 
@@ -162,5 +180,6 @@ export function runCommandOn(host: RemoteHost, dir: string, run: RemoteRun): str
 export function remoteElapsed(raw: string): { readonly raw: string; readonly elapsedMs?: number } {
   const mark = ELAPSED_LINE.exec(raw);
   if (!mark) return { raw };
-  return { raw: raw.slice(0, mark.index).trimEnd(), elapsedMs: Number(mark[1]) / 1e6 };
+  const rest = `${raw.slice(0, mark.index).trimEnd()}\n${raw.slice(mark.index + mark[0].length).trim()}`;
+  return { raw: rest.trim(), elapsedMs: Number(mark[1]) / 1e6 };
 }

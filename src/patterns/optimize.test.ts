@@ -98,7 +98,7 @@ describe('optimize', () => {
     const { ran, end } = play({
       agents: {
         designBench: () => ({
-          updates: { ...designed, build: '' },
+          updates: { ...designed, buildReason: '' },
           verdict: { outcome: 'applied', confidence: 0.9, shouldTerminate: false, reason: 'x' },
         }),
       },
@@ -108,7 +108,7 @@ describe('optimize', () => {
   });
 
   it('keeps the build you gave: the benchmark step cannot swap it', () => {
-    const { ran, end } = play({}, { build: 'make CFLAGS=-O3' });
+    const { ran, end } = play({}, { buildCommand: 'make CFLAGS=-O3' });
     expect(end).toBe('designBench');
     expect(ran('measureBaseline')).toBe(0);
   });

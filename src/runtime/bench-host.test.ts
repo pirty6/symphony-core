@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { remoteDir, shellQuote } from './bench-host.js';
+import { remoteDir, remoteElapsed, shellQuote } from './bench-host.js';
 import { workspaceTools } from './workspace-tools.js';
 
 const bench = workspaceTools().find((t) => t.name === 'bench.run')!;
@@ -106,6 +106,18 @@ describe('shellQuote', () => {
     expect(
       execFileSync('sh', ['-c', `printf %s ${shellQuote("it's")}`], { encoding: 'utf8' }),
     ).toBe("it's");
+  });
+});
+
+describe('remoteElapsed', () => {
+  // Seen on the Tenstorrent machine: ssh delivered "not found" (stderr) after the mark.
+  it('finds the time mark and takes it out even when errors arrive after it', () => {
+    expect(
+      remoteElapsed('__SYMPHONY_ELAPSED_NS=1742010\nsh: 1: ./bench/bench_fib: not found'),
+    ).toEqual({
+      raw: 'sh: 1: ./bench/bench_fib: not found',
+      elapsedMs: 1.74201,
+    });
   });
 });
 
@@ -226,6 +238,23 @@ echo 'frame: 1 ms'`,
       ctx(d),
     );
     expect(r.output).toMatch(/symphony-no-push/);
+  });
+
+  // Seen on the Tenstorrent machine: a binary built here never reached the host.
+  it('builds there from the copied source, never here', async () => {
+    const d = workspace({ 'fib.c': 'int f;' });
+    const r = await bench.run(
+      {
+        command: 'cat out.txt',
+        build: "test -f fib.c && echo 'frame: 7 ms' > out.txt",
+        metric: 'frame: ([\\d.]+) ms',
+        runs: 1,
+        host: 'ssh:tenstorrent',
+      },
+      ctx(d),
+    );
+    expect(r).toMatchObject({ passed: true, value: 7 });
+    expect(existsSync(join(d, 'out.txt'))).toBe(false);
   });
 
   it('names the host it could not reach', async () => {
