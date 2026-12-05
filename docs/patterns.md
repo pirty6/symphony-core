@@ -539,12 +539,14 @@ are still the oracle for behaviour.
    different places. The choice is recorded in `build`, and a build you give is kept. If the
    middle half of the runs differ by more than `maxSpread`, the benchmark is sent back to control
    its environment (bounded). One outlier does not count against it, just as it does not move
-   the median; the full range stays in the record. On a busy machine, name a GitHub codespace in
-   `benchCodespace`. Only you can set it, because it sends your code to that codespace. The
-   workspace is then copied there before each measurement and every run is timed on the
-   codespace. The codespace only measures: the copy has no `.git`, and the benchmark runs with
-   no GitHub credentials (tokens, ssh agent, `gh` login, the codespace's credential helper) and
-   with every `git push` rewritten to a URL that cannot be reached.
+   the median; the full range stays in the record. On a busy machine, name another one in
+   `benchHost`: `ssh:<host>` (a machine on your network, by name or `~/.ssh/config` alias,
+   reached with your key and never a password prompt) or `codespace:<name>`. Only you can set it,
+   because it copies your code to that machine. The workspace is copied there before each
+   measurement, every run is timed on that machine, and the result names it with its cores and
+   load. That machine only measures: the copy has no `.git`, and the benchmark runs with no GitHub
+   credentials (tokens, ssh agent, `gh` login, a codespace's credential helper) and with every
+   `git push` rewritten to a URL that cannot be reached.
    **👤 Approve** the benchmark and its metric. Its files are then locked: an edit that touches them is not measured.
 3. **Detect, top-down.** An executor profiles the benchmark (scripts in the run's scratch
    folder only). An assessor then names the biggest sink and its level:

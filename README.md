@@ -670,8 +670,8 @@ hash identically. A failure is triaged before retrying:
 - **optimize** = a green baseline + a **benchmark the engine plays** (`bench.run`: a warm-up,
   then the median of `benchRuns` runs; too noisy is sent back), measuring the metric you give or
   the one the benchmark step picks as the best measure of the target (with its reason), on the
-  build that ships (never a debug build), here or on a GitHub codespace you name
-  (`benchCodespace`), which you approve and which is then locked + top-down **detection** (system, then algorithmic, then micro; a sink under
+  build that ships (never a debug build), here or on another machine you name
+  (`benchHost`: `ssh:<host>` or `codespace:<name>`), which you approve and which is then locked + top-down **detection** (system, then algorithmic, then micro; a sink under
   `minSinkShare` % is left alone) + a plan **at the same level** that names its trade-offs (such
   as accuracy) + edit and verify + **re-measure**. A change that is not faster by `minGain` goes
   back to editing; rounds repeat until `targetValue` is met, up to `maxRounds`. See

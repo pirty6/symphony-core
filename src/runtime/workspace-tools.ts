@@ -9,7 +9,15 @@ import { filesOf, scanDiff, TEST_FILE } from '../core/diffscan.js';
 import { addedTestBreaks, lensLeads } from '../core/lensscan.js';
 import { CODE_PILLARS, lensBrief } from '../core/pillars.js';
 import { checkCitations } from './evidence.js';
-import { remoteDir, remoteElapsed, runCommandOn, syncCommand } from './codespace.js';
+import {
+  describeHost,
+  parseHost,
+  remoteDir,
+  remoteElapsed,
+  runCommandOn,
+  syncCommand,
+  type RemoteHost,
+} from './bench-host.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -205,8 +213,8 @@ type BenchPlan = {
   readonly runs: number;
   readonly warmup: number;
   readonly timeoutMs: number;
-  /** A codespace to play it on, away from this machine's load; empty plays it here. */
-  readonly codespace: string;
+  /** Another machine to play it on (`ssh:<host>`, `codespace:<name>`); empty plays it here. */
+  readonly host: string;
 };
 
 const runCount = (value: unknown, fallback: number, min: number): number =>
@@ -221,7 +229,7 @@ function benchPlan(args: Readonly<Record<string, unknown>>): BenchPlan {
     runs: runCount(args.runs, BENCH_RUNS, 1),
     warmup: runCount(args.warmup, BENCH_WARMUP, 0),
     timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : BENCH_TIMEOUT_MS,
-    codespace: typeof args.codespace === 'string' ? args.codespace.trim() : '',
+    host: typeof args.host === 'string' ? args.host.trim() : '',
   };
 }
 
@@ -249,7 +257,7 @@ const percent = (share: number): string => `${Math.round(share * 100)}%`;
 const sampleOf = (run: Execution, metric: string): number | undefined =>
   metric ? metricFrom(run.raw, metric) : Number(run.elapsedMs.toFixed(1));
 
-/** Where a benchmark plays: this machine, or a codespace a person named. */
+/** Where a benchmark plays: this machine, or another a person named. */
 type BenchHost = {
   /** Said with the result, so the record shows where it was measured. */
   readonly label: string;
@@ -261,27 +269,36 @@ const localHost = (plan: BenchPlan, ctx: ToolContext): BenchHost => ({
   play: () => execute(plan.command, ctx, plan.timeoutMs),
 });
 
-/** The codespace with the workspace copied in as it is now, or why it could not be. */
-async function codespaceHost(plan: BenchPlan, ctx: ToolContext): Promise<BenchHost | string> {
+/** The host with the workspace copied in as it is now, or why it could not be. */
+async function remoteHost(
+  host: RemoteHost,
+  plan: BenchPlan,
+  ctx: ToolContext,
+): Promise<BenchHost | string> {
   const dir = remoteDir(ctx.workspace);
-  const sync = await execute(syncCommand(plan.codespace, dir), ctx, plan.timeoutMs);
+  const sync = await execute(syncCommand(host, dir), ctx, plan.timeoutMs);
   if (sync.failure)
-    return `copying the workspace to codespace ${plan.codespace}: ${sync.failure}\n${normalizeOutput(sync.raw)}`.trim();
-  const cores = sync.raw.trim().split('\n').at(-1)!.trim();
+    return `copying the workspace to ${describeHost(host)}: ${sync.failure}\n${normalizeOutput(sync.raw)}`.trim();
   return {
-    label: `codespace ${plan.codespace}: ${cores} cores`,
+    label: `${describeHost(host)}: ${sync.raw.trim().split('\n').at(-1)!.trim()}`,
     play: async () => {
-      const run = await execute(
-        runCommandOn(plan.codespace, dir, plan.command),
-        ctx,
-        plan.timeoutMs,
-      );
+      const run = await execute(runCommandOn(host, dir, plan.command), ctx, plan.timeoutMs);
       const timed = remoteElapsed(run.raw);
       if (timed.elapsedMs === undefined)
-        return { ...run, failure: run.failure || 'the codespace did not report how long it took' };
+        return {
+          ...run,
+          failure: run.failure || `${describeHost(host)} did not report how long it took`,
+        };
       return { failure: run.failure, raw: timed.raw, elapsedMs: timed.elapsedMs };
     },
   };
+}
+
+/** This machine, unless a person named another: then that one, or why it cannot be used. */
+async function hostFor(plan: BenchPlan, ctx: ToolContext): Promise<BenchHost | string> {
+  if (!plan.host) return localHost(plan, ctx);
+  const host = parseHost(plan.host);
+  return typeof host === 'string' ? host : remoteHost(host, plan, ctx);
 }
 
 type Played = { readonly samples: readonly number[]; readonly output: string };
@@ -309,7 +326,7 @@ async function playRuns(
 
 /**
  * Play a benchmark: the warm-up runs, then the measured runs, one after the other, here or
- * on a codespace. Each measures the number `metric` finds in its output, or its wall-clock
+ * on another machine. Each measures the number `metric` finds in its output, or its wall-clock
  * milliseconds. A failed run, or one that does not print the metric, fails the benchmark:
  * a median of the runs that happened to work would mislead.
  */
@@ -323,7 +340,7 @@ export async function runBenchmark(
   if (!plan.command) return benchFailed('', 'no benchmark command: set benchCommand');
   const problem = metricProblem(plan.metric);
   if (problem) return benchFailed(plan.command, problem);
-  const host = plan.codespace ? await codespaceHost(plan, ctx) : localHost(plan, ctx);
+  const host = await hostFor(plan, ctx);
   if (typeof host === 'string') return benchFailed(plan.command, host);
   const played = await playRuns(host, plan, ctx);
   if (typeof played === 'string') return benchFailed(plan.command, played);
@@ -580,7 +597,7 @@ export function workspaceTools(): ToolSpec[] {
     {
       name: 'bench.run',
       description:
-        'Play a benchmark command in the workspace, or on the `codespace` named (the workspace is copied in, the runs are timed there): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
+        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, the runs are timed there): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
       outputs: ['passed', 'value', 'values', 'spread', 'output', 'command'],
       run: runBenchmark,
     },
