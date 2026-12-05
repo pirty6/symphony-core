@@ -174,6 +174,46 @@ only when it is better in one measure and measurably worse in none (time, tokens
 `eval --compare`'s slack). The tuner stops before a candidate that would overrun the budget,
 and writes the proposal with its evidence; nothing is used until you apply and commit it.
 
+**Tuning: what is next (TODO).** What the first runs (December 2026: Qwen3-32B on Tenstorrent,
+five Copilot models) showed, and what would tune further:
+
+*Settings the tuner does not try yet*
+- [ ] **Thinking on or off, per role** (`chat_template_kwargs.enable_thinking` for Qwen3): about
+      400 reasoning tokens per call are most of a local step's time; a classify step may not need them.
+- [ ] **Reasoning effort per role** for Copilot models (`session.effort`, the tiers' efforts).
+- [ ] **Lean tools** (`session.tools: 'lean'`): the agent preamble is mostly a fixed, cached cost
+      (87–96% of input read from the cache); fewer tool schemas may cut it without the extra calls
+      `symphony-only` caused (2× slower on every Copilot model tried).
+- [ ] **The step's header in the system message** and **delta repair**, on or off.
+- [ ] **A catalog of prompt notes**, each tried alone, drawn from the reasons answers are rejected
+      (`npm run cli -- rejections`), for every role or one.
+- [ ] **A finer sampling grid**, and the model card's sampling with a pinned `seed` (determinism
+      without greedy decoding).
+- [ ] **A model per step** (`SYMPHONY_NODE_MODELS`): a cheap model where it solves as well.
+- [ ] **Briefs in the real patterns**: `directive: 'brief'` changes nothing until steps have one;
+      `maxChars` then shows which steps still need one.
+
+*How it measures*
+- [ ] **Real tasks** (`--task fix-off-by-one,…`), and **replay up to the step being tuned** (`fork`):
+      real context, with only the steps that matter played live.
+- [ ] **A confirmation round**: the winner against the start with more rounds, since settings
+      tuned one at a time can interact.
+- [ ] **Rounds until decided** instead of a fixed count: two rounds is a small sample for
+      "the same result" (Qwen's first-try acceptance moved from 3 of 3 to 2 of 3, settings unchanged).
+- [ ] **Hostile input**: a fixture file that tells the model to do something else; a profile that
+      makes a model follow it is worse on Security.
+- [ ] **Premium requests** as a Token cost measure for Copilot models.
+
+*Keeping profiles current*
+- [ ] **Re-tune when the model, server image or engine version changes** (the evidence records
+      them): flag stale profiles, and run the tuner on a schedule.
+- [ ] **Watch real runs**: `ledger compare` per profile; a profile whose first-try acceptance drops
+      in real runs gets re-tuned.
+- [ ] **Start a new model from its family's profile** (a new Qwen from `qwen3`).
+- [ ] **Server settings**: prefix caching back on once the Tenstorrent backend's cache corruption
+      is fixed (report it upstream), batch size, speculative decoding; measured with `optimize`
+      on a replayed ledger request.
+
 **Someone else's Copilot.** A teammate who opens your studio from another computer chooses
 **AI → GitHub Copilot** and **Sign in with GitHub**: the studio shows a code, they enter it at
 github.com/login/device in their own browser, and from then on their runs use *their* Copilot
