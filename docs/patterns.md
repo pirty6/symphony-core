@@ -524,7 +524,22 @@ benchmark itself (`bench.run`), so "it got faster" is a measurement, not a claim
 are still the oracle for behaviour.
 
 1. **Green baseline.** As in refactor: an optimization must not change what callers see.
-2. **Benchmark.** A repeatable situation, written if `benchCommand` is not given. It must be
+2. **Scope**, top-down. Rarely is the whole thing a good benchmark: a game played into every
+   corner takes hours, and a workflow calls services you do not control. A read-only assessor
+   maps the workflow end to end (`workflow`). It classifies each dependency as CONTROLLED or
+   EXTERNAL, with how the benchmark replaces it, and cites what the workspace says about which
+   path is used most (`mappedEvidence`: logs, telemetry, traces). **👤 Approve** the scope. There
+   you add what you know of the most probable path (`usageEvidence`, e.g. "players spend most of
+   their time in the middle of the map") and the recorded responses that stand in for each
+   EXTERNAL dependency (`recordings`). The AI never calls those dependencies. If the whole workflow
+   can be played from a command, the engine plays it once (`wholeTimeoutMs`, 30 minutes by
+   default) and profiles it coarsely. An assessor then chooses the **slice**: the most probable
+   path under its heaviest realistic load, made of code you control, with its share of the whole
+   (`sliceShare`) and the evidence behind it. When the time goes to waiting on EXTERNAL
+   dependencies, the slice includes how this code calls them, since the fix is on this side
+   (cache, batch, overlap).
+3. **Benchmark.** A repeatable situation that plays the slice, replaying the recordings (which are
+   locked with it), written if `benchCommand` is not given. It must be
    *representative* (a real situation, at its worst case), *quick* (a minute or less per run),
    *consistent* and *responsive* (the slow part dominates it). The engine plays it
    `benchRuns` times after a warm-up and keeps the median. The metric is the number that
@@ -561,7 +576,7 @@ are still the oracle for behaviour.
    **👤 Approve** the benchmark and its metric. Its files are then locked: the engine keeps them as
    approved, and if an edit changes them it puts them back itself before measuring. The review is
    told they are not part of the edit.
-3. **Detect, top-down.** The engine profiles where it measures. It first lists the profilers on
+4. **Detect, top-down.** The engine profiles where it measures. It first lists the profilers on
    the benchmark machine (and whether `perf` is open to the run there). A read-only assessor
    writes `profileCommands`. The engine builds, then runs them on that machine under the same
    lock, core, no-push environment and time limit as a measurement. Commands that use `sudo`, `ssh`
@@ -571,21 +586,25 @@ are still the oracle for behaviour.
    - **ALGORITHMIC**: work that a better algorithm or data structure removes.
    - **MICRO**: the hot inner loop, line by line.
 
-   A lower level needs `ruledOut` evidence for each higher one. A sink under `minSinkShare` %
-   of the benchmark is not optimized.
-4. **Plan the solution at the same level** (the engine checks `solutionLevel == level`). The
+   A lower level needs `ruledOut` evidence for each higher one. A sink under `minSinkShare` % is
+   not optimized, counted as a share of the **whole** workflow (`sinkShare` × `sliceShare`) and
+   not only of the slice, so a microbenchmark cannot make a small cost look like 100%.
+5. **Plan the solution at the same level** (the engine checks `solutionLevel == level`). The
    plan says what the gain costs: `accuracyCost` (a faster but less precise math function),
    `memoryCost` (RAM, caches, lookup tables, files on disk) and other `tradeoffs`
    (maintainability), each "none" with a reason if so. **👤 Approve** it. The review blocks a
    cost beyond what was approved.
-5. **Edit and verify**, then the engine **measures** again: the metric, the **peak memory** of
+6. **Edit and verify**, then the engine **measures** again: the metric, the **peak memory** of
    each run (`/usr/bin/time`, where the machine has it) and the **on-disk size** of
    `buildArtifacts` (what the build and the program leave on disk). The history records all three
    for every round. A change that is not better by `minGain`, or that grows peak memory or on-disk
    size beyond `maxMemoryGrowth` of the baseline (0 is no limit), goes back to editing (bounded). If the target (`targetValue`; 0 means one
    improving round) is not met, another round starts from the new numbers, up to `maxRounds`.
-6. **PR review**, with each round's measured `history`. It ends *success* when the target is
-   met and *partial* when it is faster but short of the target.
+7. **PR review**, with each round's measured `history`.
+8. **Whole workflow.** When it was played before, the engine plays it again. The history gets
+   `whole workflow · before -> after ms`, and a slice that got faster without the whole getting
+   faster ends *partial* ("Faster in the slice, not the whole"). Otherwise the run ends *success*
+   when the target is met and *partial* when it is faster but short of the target.
 
 <!-- flow:optimize -->
 <!-- Generated from src/patterns by `npm run docs`: edit the pattern, not this block. -->
@@ -596,6 +615,8 @@ flowchart TD
   n_testRulesDue{"Check the test rules?"}
   n_scanTests[/"🔧 Scan the changed tests"/]
   n_testRules["Tests keep the rules?"]
+  n_scopeRejected(["Scope rejected · partial"])
+  n_notInWhole(["Faster in the slice, not the whole · partial"])
   n_reachedTarget{"Target met?"}
   n_optimized(["Optimized · success"])
   n_shortOfTarget(["Faster, short of target · partial"])
@@ -608,14 +629,21 @@ flowchart TD
   n_noGain(["No measurable gain · failed"])
   n_gaveUp(["Gave up · failed"])
   n_baselinePhase[["Green baseline · 2 steps"]]
+  n_scopePhase[["Scope · 6 steps"]]
   n_benchPhase[["Benchmark · 10 steps"]]
   n_detectPhase[["Detect · 6 steps"]]
   n_solvePhase[["Plan the solution · 2 steps"]]
   n_editPhase[["Edit and verify · 20 steps"]]
   n_checkPhase[["Check · 14 steps"]]
   n_prReviewPhase[["PR review · 12 steps"]]
+  n_wholeCheckPhase[["Whole workflow · 4 steps"]]
   n_start --> n_baselinePhase
   n_baselinePhase --> n_benchPhase
+  n_benchPhase --> n_scopePhase
+  n_scopePhase --> n_scopeRejected
+  n_scopePhase -.-> n_benchPhase
+  n_wholeCheckPhase --> n_reachedTarget
+  n_wholeCheckPhase --> n_notInWhole
   n_baselinePhase --> n_notGreen
   n_benchPhase --> n_noBench
   n_benchPhase --> n_benchRejected
@@ -638,7 +666,7 @@ flowchart TD
   n_checkPhase --> n_noGain
   n_checkPhase --> n_prReviewPhase
   n_checkPhase -.-> n_detectPhase
-  n_prReviewPhase --> n_reachedTarget
+  n_prReviewPhase --> n_wholeCheckPhase
   n_prReviewPhase -.-> n_editPhase
   n_prReviewPhase --> n_reviewStopped
   n_reachedTarget -->|"yes"| n_optimized
@@ -648,12 +676,14 @@ flowchart TD
 | Phase | What it does | Steps |
 | --- | --- | --- |
 | Green baseline | Tests must pass before anything changes | Run tests first → Green? |
+| Scope | The whole workflow first, then the slice to benchmark: the most probable path, code you control | Map the workflow → Approve scope → Whole playable? → Play the whole workflow → Profile the whole workflow → Choose the slice |
 | Benchmark | Repeatable, quick, representative, responsive: measured by the engine | Note what was given → Set up the benchmark → Measure the baseline → Consistent? → Not usable → Try another? → Lock the benchmark → Approve benchmark → Start round 1 → Snapshot workspace |
 | Detect | Where the time goes, top-down: system, algorithmic, micro | Which profilers? → Plan the profile → Profile → Detect the sink → Big enough? → Gains to keep? |
 | Plan the solution | At the level the problem was found, with its trade-offs | Plan the solution → Approve plan |
 | Edit and verify | Edit; the engine diffs and runs the tests; failures are triaged | Edit → Capture diff → Anything new? → No progress → Run tests → Lint? → No lint run → Run lint → Count attempt → Tests pass? → Attempts left? → Triage failure → Environment? → Run the tests again? → Run again → The reviewed patch? → Back to the reviewed patch → Diagnosis wrong? → Diagnose again? → Back to diagnosis |
 | Check | The engine plays the untouched benchmark again | Benchmark untouched? → Same benchmark? → Put the benchmark back → Benchmark back? → As approved? → Benchmark changed → Measure → Faster? → No gain → Attempts left? → Record the gain → Target met? → Another round? → Next round |
 | PR review | Review the change; blocking comments go back to editing until approved | Lenses not played yet? → Brief the pillar lenses → Lenses to play? → Look through each pillar → Check citations → Record what the lenses found → No lens to play → PR review → Approved? → Review again? → Back to editing → Accept despite review? |
+| Whole workflow | The gain the slice measured must show in the whole workflow | Whole played before? → Play the whole workflow again → Record the whole → Faster as a whole? |
 
 <!-- /flow:optimize -->
 

@@ -27,6 +27,16 @@ function play(over: Partial<DemoScript> = {}, context: Record<string, unknown> =
 
 /** What the demo's benchmark step writes. */
 const designed = demo.agents!.designBench!({}, 1).updates;
+/** What the demo's scope steps write. */
+const mapped = demo.agents!.mapWorkflow!({}, 1).updates;
+const sliced = demo.agents!.chooseSlice!({}, 1).updates;
+
+/** A scripted AI answer that writes `updates`. */
+const answer = (updates: Record<string, unknown>) => () => ({
+  updates,
+  verdict: { outcome: 'applied' as const, confidence: 0.9, shouldTerminate: false, reason: 'x' },
+});
+
 /** What the demo's plan step writes. */
 const planned = demo.agents!.planFix!({}, 1).updates;
 
@@ -58,6 +68,7 @@ describe('optimize', () => {
     expect(ran('measure')).toBe(1);
     expect(state.history).toEqual([
       'round 1 · ALGORITHMIC · 48.2 -> 21.5 · peak memory 52000 -> 52040 KB',
+      'whole workflow · 9000 -> 7400 ms',
     ]);
     expect(state.targetMet).toBe(true);
   });
@@ -138,6 +149,7 @@ describe('optimize', () => {
     const { state } = play({ tools: { measure: () => bench(0, 0, 0.001) } });
     expect(state.history).toEqual([
       'round 1 · ALGORITHMIC · 48.2 -> below 0.001 (what the benchmark can show)',
+      'whole workflow · 9000 -> 7400 ms',
     ]);
   });
 
@@ -175,6 +187,50 @@ describe('optimize', () => {
     });
     expect(end).toBe('planFix');
     expect(ran('apply')).toBe(0);
+  });
+
+  it('ends when you reject the scope, before any benchmark is written', () => {
+    const { end, ran } = play({ approvals: { approveScope: () => ({ approved: false }) } });
+    expect(end).toBe('scopeRejected');
+    expect(ran('designBench')).toBe(0);
+  });
+
+  it('refuses a map with a dependency it does not say it controls or not', () => {
+    const { end, ran } = play({
+      agents: { mapWorkflow: answer({ ...mapped, dependencies: ['leaderboard API'] }) },
+    });
+    expect(end).toBe('mapWorkflow');
+    expect(ran('approveScope')).toBe(0);
+  });
+
+  it('refuses a benchmark that does not replay your recordings of what you do not control', () => {
+    const { end, ran } = play({
+      agents: { designBench: answer({ ...designed, benchFiles: ['bench/explosion.js'] }) },
+    });
+    expect(end).toBe('designBench');
+    expect(ran('measureBaseline')).toBe(0);
+  });
+
+  it('judges a sink against the whole workflow, not only the slice', () => {
+    const { end } = play({ agents: { chooseSlice: answer({ ...sliced, sliceShare: 10 }) } });
+    expect(end).toBe('noBigSink');
+  });
+
+  it('chooses a slice without playing the whole workflow when it cannot be played', () => {
+    const { end, ran } = play({
+      agents: { mapWorkflow: answer({ ...mapped, wholeCommand: '', wholeProfileCommands: [] }) },
+    });
+    expect(end).toBe('optimized');
+    expect(ran('measureWhole')).toBe(0);
+    expect(ran('verifyWhole')).toBe(0);
+  });
+
+  it('does not call it optimized when the slice got faster and the whole workflow did not', () => {
+    const { end, r } = play({
+      tools: { verifyWhole: () => ({ ...demo.tools!.verifyWhole!({}), value: 9100 }) },
+    });
+    expect(end).toBe('notInWhole');
+    expect(r.state.outcome).toBe('partial');
   });
 
   it('refuses a micro detection that skipped the system and algorithmic levels', () => {
@@ -262,6 +318,7 @@ describe('optimize', () => {
     expect(state.history).toEqual([
       'round 1 · ALGORITHMIC · 48.2 -> 40',
       'round 2 · ALGORITHMIC · 40 -> 30',
+      'whole workflow · 9000 -> 7400 ms',
     ]);
   });
 

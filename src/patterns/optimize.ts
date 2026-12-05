@@ -4,6 +4,7 @@ import { withState } from './phases/debate.js';
 import { editVerifyPhase } from './phases/editVerify.js';
 import { DEMO_LENSES } from './phases/lenses.js';
 import { PR_REVIEW_ENTRY, prReviewPhase } from './phases/prReview.js';
+import { scopePhase, wholeCheckPhase } from './phases/scope.js';
 
 const v = (reason: string, confidence = 0.9) => ({
   outcome: 'applied' as const,
@@ -95,11 +96,13 @@ const edit = editVerifyPhase({
   giveUp: 'gaveUp',
   rediagnose: { node: 'planProfile', gaps: 'detectGaps' },
 });
+const scope = scopePhase({ next: 'designBench', rejected: 'scopeRejected' });
+const whole = wholeCheckPhase({ next: 'reachedTarget', notCarried: 'notInWhole' });
 const prReview = prReviewPhase({
   subject: 'target',
   against: ['plan', 'accuracyCost', 'memoryCost', 'tradeoffs', 'invariants'],
   edit: 'apply',
-  approved: 'reachedTarget',
+  approved: whole.entry,
   stopped: 'reviewStopped',
   reviewNote: ` The change is an optimization: \`history\` holds what the engine measured each round. A loss of accuracy beyond the approved \`accuracyCost\`, memory or storage beyond \`memoryCost\` (the history has the peak memory and on-disk size the engine measured), behaviour beyond \`tradeoffs\`, or code made hard to change for a small gain, is BLOCKING. ${LOCKED_BENCHMARK}`,
   reviewReads: ['history', 'accuracyCost', 'memoryCost', 'tradeoffs', 'benchFiles'],
@@ -130,6 +133,10 @@ export const optimize: Pattern = {
   goalFrom: 'target',
   result: [
     'history',
+    'slice',
+    'sliceShare',
+    'wholeBeforeMs',
+    'wholeAfterMs',
     'baselineValue',
     'value',
     'targetMet',
@@ -386,6 +393,8 @@ export const optimize: Pattern = {
     ],
     edit,
     prReview,
+    scope,
+    whole,
   ),
   start: 'start',
   groups: [
@@ -395,6 +404,7 @@ export const optimize: Pattern = {
       description: 'Tests must pass before anything changes',
       nodes: ['baseline', 'green'],
     },
+    scope.group,
     {
       id: 'benchPhase',
       label: 'Benchmark',
@@ -447,6 +457,7 @@ export const optimize: Pattern = {
       ],
     },
     prReview.group,
+    whole.group,
   ],
   nodes: [
     { id: 'start', kind: 'start', label: 'Start' },
@@ -476,10 +487,15 @@ export const optimize: Pattern = {
       label: 'Set up the benchmark',
       maxVisits: 4,
       visitsFrom: 'maxBenchDesigns',
-      directive: `Set up the benchmark for \`target\`: a repeatable situation the engine will play \`benchRuns\` times. ${CHOOSE_METRIC} ${CHOOSE_BUILD} If \`benchCommand\` is set, keep the situation it plays; if it does not print the metric, wrap it in a script that does. Otherwise write one: a script that plays the real situation \`target\` names at its worst case (the heaviest realistic load, never a situation that cannot happen), with fixed inputs and seeds, and prints the metric. It must take a minute or less, give the same result across runs (no network, nothing shared between runs; keep the results in an unsigned sink so the compiler cannot drop the calls, without signed-overflow undefined behaviour) and respond to the change: the slow part must dominate it. Put it where it can run against the code (e.g. a bench/ folder) and change no other project file. Write \`scenario\` (the real situation it stands for and why it is the worst case), \`benchCommand\`, \`benchFiles\` (its script and fixtures: they are locked while optimizing), \`metric\` (a regular expression whose first group captures the printed number, or empty for wall-clock time), \`metricName\`, \`metricReason\` and \`lowerIsBetter\`. If \`benchProblem\` is set, the last benchmark failed or was not consistent: fix that by controlling the environment (fixed inputs, warm-up, no background work).`,
+      directive: `Set up the benchmark for \`target\`: a repeatable situation the engine will play \`benchRuns\` times. It plays \`slice\`, the part of \`workflow\` the scope chose, and nothing it does not need; every EXTERNAL dependency in \`dependencies\` is replaced by replaying its \`recordings\`, never called, and the recordings go in \`benchFiles\`. ${CHOOSE_METRIC} ${CHOOSE_BUILD} If \`benchCommand\` is set, keep the situation it plays; if it does not print the metric, wrap it in a script that does. Otherwise write one: a script that plays the real situation \`target\` names at its worst case (the heaviest realistic load, never a situation that cannot happen), with fixed inputs and seeds, and prints the metric. It must take a minute or less, give the same result across runs (no network, nothing shared between runs; keep the results in an unsigned sink so the compiler cannot drop the calls, without signed-overflow undefined behaviour) and respond to the change: the slow part must dominate it. Put it where it can run against the code (e.g. a bench/ folder) and change no other project file. Write \`scenario\` (the real situation it stands for and why it is the worst case), \`benchCommand\`, \`benchFiles\` (its script and fixtures: they are locked while optimizing), \`metric\` (a regular expression whose first group captures the printed number, or empty for wall-clock time), \`metricName\`, \`metricReason\` and \`lowerIsBetter\`. If \`benchProblem\` is set, the last benchmark failed or was not consistent: fix that by controlling the environment (fixed inputs, warm-up, no background work).`,
       reads: [
         'target',
         'hint',
+        'workflow',
+        'slice',
+        'pathEvidence',
+        'dependencies',
+        'recordings',
         'benchCommand',
         'givenMetric',
         'metricName',
@@ -511,6 +527,11 @@ export const optimize: Pattern = {
         {
           expr: 'len(benchFiles) > 0',
           message: 'List the files the benchmark is made of: they are locked while optimizing.',
+        },
+        {
+          expr: 'subset(recordings, benchFiles)',
+          message:
+            'Replay every recording in place of its EXTERNAL dependency, and list the recordings in benchFiles.',
         },
         {
           expr: 'len(metricName) > 0 && len(metricReason) > 0',
@@ -599,6 +620,9 @@ export const optimize: Pattern = {
         'Every change is judged by this benchmark and its metric. Is the metric the cost that matters for the target, and the build the one that ships? Is the benchmark a real situation, the worst case, quick, and consistent across runs? Approve to start detecting; its files stay locked.',
       writes: [],
       shows: [
+        'slice',
+        'sliceShare',
+        'pathEvidence',
         'metricName',
         'metricReason',
         'lowerIsBetter',
@@ -733,8 +757,8 @@ export const optimize: Pattern = {
       id: 'bigSink',
       kind: 'condition',
       label: 'Big enough?',
-      // Do not optimize what is not a big performance sink.
-      expression: 'sinkShare >= minSinkShare',
+      // Do not optimize what is not a big performance sink of the whole workflow, not only of the slice.
+      expression: 'sinkShare * sliceShare >= minSinkShare * 100',
     },
     {
       id: 'improvedBefore',
@@ -825,6 +849,7 @@ export const optimize: Pattern = {
         'history',
       ],
     },
+    ...scope.nodes,
     ...edit.nodes,
     {
       id: 'checkBench',
@@ -959,6 +984,14 @@ export const optimize: Pattern = {
       ],
     },
     ...prReview.nodes,
+    ...whole.nodes,
+    { id: 'scopeRejected', kind: 'end', label: 'Scope rejected', outcome: 'partial' },
+    {
+      id: 'notInWhole',
+      kind: 'end',
+      label: 'Faster in the slice, not the whole',
+      outcome: 'partial',
+    },
     { id: 'reachedTarget', kind: 'condition', label: 'Target met?', expression: 'targetMet' },
     { id: 'optimized', kind: 'end', label: 'Optimized', outcome: 'success' },
     { id: 'shortOfTarget', kind: 'end', label: 'Faster, short of target', outcome: 'partial' },
@@ -975,7 +1008,9 @@ export const optimize: Pattern = {
     { id: 'start-baseline', from: 'start', to: 'baseline' },
     { id: 'baseline-green', from: 'baseline', to: 'green' },
     { id: 'green-note', from: 'green', to: 'noteGiven', branch: 'then' },
-    { id: 'note-design', from: 'noteGiven', to: 'designBench' },
+    { id: 'note-scope', from: 'noteGiven', to: scope.entry },
+    ...scope.edges,
+    ...whole.edges,
     {
       id: 'green-notGreen',
       from: 'green',
@@ -1068,12 +1103,39 @@ export const optimize: Pattern = {
     },
     agents: {
       ...DEMO_LENSES.agents,
+      mapWorkflow: () => ({
+        updates: {
+          workflow:
+            'A play session: input -> physics (src/particles.ts collide) -> render, 60 frames a second; bench/session.js plays a scripted 9 s session',
+          dependencies: [
+            'src/particles.ts — CONTROLLED — played as is',
+            'leaderboard API — EXTERNAL — replayed from fixtures/leaderboard.json',
+          ],
+          mappedEvidence: [
+            'telemetry/heatmap.json:12 — 64% of play time is spent in the level 3 arena',
+          ],
+          wholeCommand: 'node bench/session.js',
+          wholeProfileCommands: ['node --cpu-prof --cpu-prof-dir=/tmp/whole bench/session.js'],
+        },
+        verdict: v('workflow mapped'),
+      }),
+      chooseSlice: () => ({
+        updates: {
+          slice: 'The level 3 arena explosion: the most played place, and where the frames drop',
+          sliceShare: 64,
+          pathEvidence: [
+            'mappedEvidence: 64% of play time is in the level 3 arena',
+            'wholeProfile: the arena takes 64% of the session time, collide() most of it',
+          ],
+        },
+        verdict: v('slice chosen'),
+      }),
       designBench: () => ({
         updates: {
           scenario:
             'Level 3 explosion with the 4,000-particle cap reached: the heaviest scene players hit',
           benchCommand: 'node bench/explosion.js',
-          benchFiles: ['bench/explosion.js'],
+          benchFiles: ['bench/explosion.js', 'fixtures/leaderboard.json'],
           metric: 'frame: ([\\d.]+) ms',
           metricName: 'median frame time over the explosion, ms',
           metricReason:
@@ -1162,6 +1224,33 @@ export const optimize: Pattern = {
         files: ['bench/explosion.js'],
       }),
       snapshot: () => ({ diff: '', hash: 'base', files: [] }),
+      measureWhole: () => ({
+        passed: true,
+        value: 9000,
+        values: [9000],
+        spread: 0,
+        resolution: 0.1,
+        peakMemoryKb: 0,
+        storageKb: 0,
+        output: '1 runs: median 9000',
+        command: 'node bench/session.js',
+      }),
+      profileWhole: () => ({
+        passed: true,
+        tools: 'profilers: perf\nperf_event_paranoid=2',
+        output: '$ node --cpu-prof bench/session.js\narena 64%  menus 20%  loading 16%',
+      }),
+      verifyWhole: () => ({
+        passed: true,
+        value: 7400,
+        values: [7400],
+        spread: 0,
+        resolution: 0.1,
+        peakMemoryKb: 0,
+        storageKb: 0,
+        output: '1 runs: median 7400',
+        command: 'node bench/session.js',
+      }),
       probeProfilers: () => ({
         passed: true,
         tools: 'profilers: perf\nperf_event_paranoid=2',
@@ -1196,6 +1285,10 @@ export const optimize: Pattern = {
       }),
     },
     approvals: {
+      approveScope: () => ({
+        approved: true,
+        updates: { usageEvidence: '', recordings: ['fixtures/leaderboard.json'] },
+      }),
       approveBench: () => ({ approved: true }),
       approvePlan: () => ({ approved: true }),
     },

@@ -667,7 +667,9 @@ hash identically. A failure is triaged before retrying:
 - **refactor** = a green baseline + a plan + edit and verify. It will not start on red tests;
   the plan lists the behaviour that must not change and the tests that prove it; bugs noticed on
   the way go to `noticedBugs` instead of being fixed (that would change behaviour).
-- **optimize** = a green baseline + a **benchmark the engine plays** (`bench.run`: a warm-up,
+- **optimize** = a green baseline + a **scope** you approve (the workflow mapped, what you control
+  and what you do not, the most probable path from evidence or from you, the whole played once
+  when it can be) + a **benchmark of that slice the engine plays** (`bench.run`: a warm-up,
   then the median of `benchRuns` runs; too noisy is sent back), measuring the metric you give or
   the one the benchmark step picks as the best measure of the target (with its reason), on the
   build that ships (never a debug build), here or on another machine you name
@@ -675,7 +677,8 @@ hash identically. A failure is triaged before retrying:
   `minSinkShare` % is left alone) + a plan **at the same level** that states what it costs in
   accuracy and in memory or storage + edit and verify + **re-measure** (the metric, peak memory and
   on-disk size). A change that is not faster by `minGain`, or grows memory beyond
-  `maxMemoryGrowth`, goes back to editing; rounds repeat until `targetValue` is met, up to `maxRounds`. See
+  `maxMemoryGrowth`, goes back to editing; rounds repeat until `targetValue` is met, up to `maxRounds`, and the whole
+  workflow is played again to confirm the gain carries over. See
   [docs/patterns.md](docs/patterns.md#optimize).
 - **implement** = a green baseline + competing approaches (including "it already exists") +
   evidence from the code + a **design with acceptance criteria** and the tests that will prove
