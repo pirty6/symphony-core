@@ -10,7 +10,7 @@
  */
 import type { ModelProfile, PromptShape, Sampling, SessionShape } from './model-profiles.js';
 import type { Answer } from './scoreboard.js';
-import { REPEAT_SEED } from './server-checks.js';
+import { canonical, REPEAT_SEED } from './server-checks.js';
 import { COST_SLACK, TIME_FLOOR_MS, TIME_SLACK } from './slack.js';
 
 /** What one option changes in a profile. */
@@ -137,11 +137,13 @@ export interface Trial extends Candidate {
 
 /** A profile as the provider plays it: unset settings at the values it uses for them. */
 const asPlayed = (p: ModelProfile) =>
-  JSON.stringify([
-    { ...p.prompt, system: p.prompt.system ?? 'sdk', directive: p.prompt.directive ?? 'full' },
-    { ...p.session, endAt: p.session.endAt ?? 'turn' },
-    p.sampling ?? {},
-  ]);
+  JSON.stringify(
+    canonical([
+      { ...p.prompt, system: p.prompt.system ?? 'sdk', directive: p.prompt.directive ?? 'full' },
+      { ...p.session, endAt: p.session.endAt ?? 'turn' },
+      p.sampling ?? {},
+    ]),
+  );
 
 /** Two profiles the provider plays the same way: an option that only spells out a default is not new. */
 const sameAs = (a: ModelProfile, b: ModelProfile): boolean => asPlayed(a) === asPlayed(b);

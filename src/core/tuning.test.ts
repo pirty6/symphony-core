@@ -149,6 +149,20 @@ describe('searchStep', () => {
     expect(next?.label).toBe('start, preamble=symphony-only');
   });
 
+  it('does not replay a default spelled out after another one', () => {
+    const bare = { profile: { ...BASE, prompt: {} }, label: 'bare' };
+    const DIRECTIVE: Dimension = {
+      name: 'directive',
+      options: [
+        { label: 'full', patch: { prompt: { directive: 'full' } } },
+        { label: 'brief', patch: { prompt: { directive: 'brief' } } },
+      ],
+    };
+    expect(searchStep(bare, [DIRECTIVE], [trial(bare, 2)]).next?.label).toBe(
+      'bare, directive=brief',
+    );
+  });
+
   it('does not replay an option that only spells out a default', () => {
     const bare = { profile: { ...BASE, prompt: {} }, label: 'bare' };
     expect(searchStep(bare, [PREAMBLE], [trial(bare, 2)]).next?.label).toBe(
