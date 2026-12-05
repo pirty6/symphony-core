@@ -151,6 +151,29 @@ prompt size, input tokens and time:
 npm run ledger -- compare --since 2026-12-01      # --workspace NAME for one workspace's runs
 ```
 
+**Tuning a new model, by measurement.** Profiles can live as JSON in a checkout of
+[symphony-model-profiles](https://github.com/pirty6/symphony-model-profiles)
+(`SYMPHONY_PROFILES_DIR=/path/to/it`); they win over the built-in ones, a file that does not
+check is left out and named, and each run records the commit it read them at. To make one:
+
+```bash
+npm run tune -- --model Qwen/Qwen3-32B --budget 60   # --copilot for a Copilot model, --rounds N (2)
+npm run tune -- --apply ~/.symphony/tuning/<name>/<time>   # into the checkout, to review and commit
+```
+
+It first checks the server: context length, real tool calls, reasoning kept apart, the **same
+answer to five identical requests** (temperature 0, a fixed seed), and a prefix-cache needle test
+with a cold control. Then it plays a three-step calibration task with known answers (locate a
+bug, classify log lines, fix one line) through the real provider, every request through a ledger
+of its own so the candidate's sampling is the one used, and tries one setting at a time:
+preamble, brief or full directive, notes, session end, sampling (server default, the model
+card's, greedy with a seed). Each candidate is measured on the core pillars: rounds solved,
+**the same result for a step round after round**, first-try acceptance, runs that replay
+exactly, edits kept in scope, lens-scan findings, time, tokens and record size. An option is kept
+only when it is better in one measure and measurably worse in none (time, tokens and size within
+`eval --compare`'s slack). The tuner stops before a candidate that would overrun the budget,
+and writes the proposal with its evidence; nothing is used until you apply and commit it.
+
 **Someone else's Copilot.** A teammate who opens your studio from another computer chooses
 **AI → GitHub Copilot** and **Sign in with GitHub**: the studio shows a code, they enter it at
 github.com/login/device in their own browser, and from then on their runs use *their* Copilot

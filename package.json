@@ -55,7 +55,8 @@
     "format": "oxfmt src/ packages/ui/src packages/ui/server packages/ui/e2e",
     "format:check": "oxfmt --check src/ packages/ui/src packages/ui/server packages/ui/e2e",
     "docs": "tsx src/flows.ts",
-    "ledger": "tsx src/model-ledger.ts"
+    "ledger": "tsx src/model-ledger.ts",
+    "tune": "tsx src/tune.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
