@@ -135,9 +135,16 @@ export interface Trial extends Candidate {
   readonly outcome: TrialOutcome;
 }
 
-const sameAs = (a: ModelProfile, b: ModelProfile): boolean =>
-  JSON.stringify([a.prompt, a.session, a.sampling ?? {}]) ===
-  JSON.stringify([b.prompt, b.session, b.sampling ?? {}]);
+/** A profile as the provider plays it: unset settings at the values it uses for them. */
+const asPlayed = (p: ModelProfile) =>
+  JSON.stringify([
+    { ...p.prompt, system: p.prompt.system ?? 'sdk', directive: p.prompt.directive ?? 'full' },
+    { ...p.session, endAt: p.session.endAt ?? 'turn' },
+    p.sampling ?? {},
+  ]);
+
+/** Two profiles the provider plays the same way: an option that only spells out a default is not new. */
+const sameAs = (a: ModelProfile, b: ModelProfile): boolean => asPlayed(a) === asPlayed(b);
 
 /**
  * How often a step got the same result across rounds: per step, the rounds that agree with its

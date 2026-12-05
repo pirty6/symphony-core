@@ -149,6 +149,13 @@ describe('searchStep', () => {
     expect(next?.label).toBe('start, preamble=symphony-only');
   });
 
+  it('does not replay an option that only spells out a default', () => {
+    const bare = { profile: { ...BASE, prompt: {} }, label: 'bare' };
+    expect(searchStep(bare, [PREAMBLE], [trial(bare, 2)]).next?.label).toBe(
+      'bare, preamble=symphony-only',
+    );
+  });
+
   it('keeps the better option and moves on to the next setting', () => {
     const terse = {
       profile: applyPatch(BASE, PREAMBLE.options[1]!.patch),
