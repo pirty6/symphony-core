@@ -66,9 +66,9 @@ const played = (t: AiTranscript | undefined): t is AiTranscript => !!t && !t.fro
 function stepAnswers(steps: readonly PerformedStep[], s: PerformedStep): Answer[] {
   const tried = (s.attempts ?? []).filter((a) => !a.ahead).map((a) => a.transcript);
   const gotStuck = (s.recoveries ?? []).length > 0;
-  const rejected = tried
-    .map((t, i) => (played(t) ? [rejectedAnswer(t, gotStuck && i === tried.length - 1)] : []))
-    .flat();
+  const rejected = tried.flatMap((t, i) =>
+    played(t) ? [rejectedAnswer(t, gotStuck && i === tried.length - 1)] : [],
+  );
   const own = transcriptOf(steps, s);
   const accepted = played(own)
     ? [answerOf(own, { accepted: true, firstTry: tried.length === 0, stuck: false })]

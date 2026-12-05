@@ -39,15 +39,18 @@ const number =
       ? []
       : [`${at} must be ${integer ? 'a whole number' : 'a number'} from ${min} to ${max}`];
 
+const compiles = (source: string): boolean => {
+  try {
+    return new RegExp(source) instanceof RegExp;
+  } catch {
+    return false;
+  }
+};
+
 const pattern: Check = (v, at) => {
   const errors = text(v, at);
   if (errors.length > 0) return errors;
-  try {
-    new RegExp(v as string);
-    return [];
-  } catch {
-    return [`${at} is not a valid regular expression`];
-  }
+  return compiles(v as string) ? [] : [`${at} is not a valid regular expression`];
 };
 
 /** An object whose fields each have a check; fields it does not list are refused. */
@@ -93,6 +96,7 @@ const PROFILE = fields(
       temperature: number(0, 2),
       top_p: number(0, 1),
       top_k: number(-1, 1000, true),
+      seed: number(0, 2 ** 31 - 1, true),
     }),
     server: texts,
   },

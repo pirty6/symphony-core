@@ -49,6 +49,8 @@ export interface Sampling {
   readonly temperature?: number;
   readonly top_p?: number;
   readonly top_k?: number;
+  /** Pins the server's random choices, so the same request gets the same answer. */
+  readonly seed?: number;
 }
 
 export interface ModelProfile {
