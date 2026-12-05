@@ -229,13 +229,32 @@ export const PILLAR_MEASURES: readonly PillarMeasure[] = [
 
 const EPSILON = 1e-9;
 
+/**
+ * How far apart the same profile played twice came out, per noisy measure (the larger over the
+ * smaller): a candidate's difference counts only beyond it.
+ */
+export type Noise = Partial<Record<keyof TrialScore, number>>;
+
+export function noiseBetween(a: TrialScore, b: TrialScore): Noise {
+  return Object.fromEntries(
+    PILLAR_MEASURES.filter((m) => m.slack !== undefined).map((m) => {
+      const [low, high] = [a[m.measure], b[m.measure]].toSorted((x, y) => x - y);
+      return [m.measure, low! > 0 ? high! / low! : 1];
+    }),
+  );
+}
+
+const slackOf = (m: PillarMeasure, noise: Noise): number | undefined =>
+  m.slack === undefined ? undefined : Math.max(m.slack, noise[m.measure] ?? 0);
+
 /** Whether `a` is measurably worse than `b` in the measure (past its slack, for a noisy one). */
-function worseIn(m: PillarMeasure, a: TrialScore, b: TrialScore): boolean {
+function worseIn(m: PillarMeasure, a: TrialScore, b: TrialScore, noise: Noise = {}): boolean {
   const [worse, better] = m.higherIsBetter
     ? [b[m.measure], a[m.measure]]
     : [a[m.measure], b[m.measure]];
-  if (m.slack === undefined) return worse - better > EPSILON;
-  return worse > better * m.slack && worse - better > (m.floor ?? 0);
+  const slack = slackOf(m, noise);
+  if (slack === undefined) return worse - better > EPSILON;
+  return worse > better * slack && worse - better > (m.floor ?? 0);
 }
 
 export interface Weighing {
@@ -244,23 +263,23 @@ export interface Weighing {
   readonly worse: readonly PillarMeasure[];
 }
 
-export function weigh(a: TrialScore, b: TrialScore): Weighing {
+export function weigh(a: TrialScore, b: TrialScore, noise: Noise = {}): Weighing {
   return {
-    better: PILLAR_MEASURES.filter((m) => worseIn(m, b, a)),
-    worse: PILLAR_MEASURES.filter((m) => worseIn(m, a, b)),
+    better: PILLAR_MEASURES.filter((m) => worseIn(m, b, a, noise)),
+    worse: PILLAR_MEASURES.filter((m) => worseIn(m, a, b, noise)),
   };
 }
 
 /** The pillars' rule: better in at least one measure, measurably worse in none. */
-export function improves(a: TrialScore, b: TrialScore): boolean {
-  const { better, worse } = weigh(a, b);
+export function improves(a: TrialScore, b: TrialScore, noise: Noise = {}): boolean {
+  const { better, worse } = weigh(a, b, noise);
   return better.length > 0 && worse.length === 0;
 }
 
 /** The incumbent, replaced in turn by each option that improves on what holds the place. */
-const best = (trials: readonly Trial[]): Trial =>
+const best = (trials: readonly Trial[], noise: Noise): Trial =>
   trials.reduce((winner, t) =>
-    improves(scoreTrial(t.outcome), scoreTrial(winner.outcome)) ? t : winner,
+    improves(scoreTrial(t.outcome), scoreTrial(winner.outcome), noise) ? t : winner,
   );
 
 export interface SearchStep {
@@ -278,6 +297,7 @@ export function searchStep(
   start: Candidate,
   dimensions: readonly Dimension[],
   trials: readonly Trial[],
+  noise: Noise = {},
 ): SearchStep {
   const played = (p: ModelProfile) => trials.find((t) => sameAs(t.profile, p));
   const first = played(start.profile);
@@ -290,7 +310,7 @@ export function searchStep(
     }));
     const missing = options.find((c) => !played(c.profile));
     if (missing) return { next: missing, best: current };
-    current = best([current, ...options.map((c) => played(c.profile)!)]);
+    current = best([current, ...options.map((c) => played(c.profile)!)], noise);
   }
   return { best: current };
 }

@@ -245,6 +245,11 @@ function evidenceOf(
     symphonyEngine: ENGINE_VERSION,
     calibration: { task: CALIBRATION_TASK.id, rounds, budgetMinutes: budget },
     stopped: result.stopped,
+    // The starting profile played twice: how far apart a noisy measure came out with nothing changed.
+    noise: Object.fromEntries(Object.entries(result.noise).map(([k, v]) => [k, fixed(v)])),
+    ...(result.repeat
+      ? { repeat: { label: result.repeat.label, measures: scoreTrial(result.repeat.outcome) } }
+      : {}),
     serverChecks: checks,
     ...(card ? { modelCard: card } : {}),
     chosen: best?.label,
@@ -284,6 +289,7 @@ async function propose(args: readonly string[]): Promise<void> {
       ...(card ? { modelCard: card } : {}),
     }),
     budgetMs: budget * 60_000,
+    measureNoise: true,
     now: Date.now,
     play: (c, i) => playCandidate(t, rounds, dir, c, i),
     onTrial: (trial) => console.log(describeTrial(trial, false)),
@@ -302,6 +308,11 @@ async function propose(args: readonly string[]): Promise<void> {
   console.log(
     `\n${result.trials.map((trial) => describeTrial(trial, trial === result.best)).join('\n')}`,
   );
+  const noise = Object.entries(result.noise)
+    .map(([k, v]) => `${k} ×${fixed(v)}`)
+    .join(', ');
+  if (noise)
+    console.log(`\nnoise (the start played twice): ${noise}; smaller differences do not count`);
   console.log(`\nproposal and evidence: ${dir}\nto use it: npm run tune -- --apply ${dir}`);
 }
 

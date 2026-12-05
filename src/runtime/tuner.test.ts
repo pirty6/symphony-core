@@ -67,4 +67,19 @@ describe('tune', () => {
       'start',
     ]);
   });
+
+  it('plays the starting profile twice when asked to measure the noise', async () => {
+    const result = await tune({
+      start: START,
+      dimensions: [PREAMBLE],
+      budgetMs: 60 * 60_000,
+      measureNoise: true,
+      ...playing(5),
+    });
+    expect([result.repeat?.label, result.trials.length, result.noise.seconds]).toEqual([
+      'start, again',
+      2,
+      1,
+    ]);
+  });
 });

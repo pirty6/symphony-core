@@ -6,6 +6,7 @@ import {
   applyPatch,
   dimensionsFor,
   improves,
+  noiseBetween,
   searchStep,
   type Candidate,
   type Dimension,
@@ -109,7 +110,20 @@ describe('agreement', () => {
   });
 });
 
+describe('noiseBetween', () => {
+  it('is how far apart the same profile played twice came out, per noisy measure', () => {
+    expect(noiseBetween(score({ seconds: 91 }), score({ seconds: 51 })).seconds).toBeCloseTo(
+      91 / 51,
+    );
+  });
+});
+
 describe('improves', () => {
+  it('does not count a speed-up within the measured noise as better', () => {
+    const noise = noiseBetween(score({ seconds: 91 }), score({ seconds: 51 }));
+    expect(improves(score({ seconds: 51 }), score({ seconds: 91 }), noise)).toBe(false);
+  });
+
   it('takes an option better in one pillar and no worse in any', () => {
     expect(improves(score({ agreement: 1 }), score({ agreement: 0.5 }))).toBe(true);
   });
