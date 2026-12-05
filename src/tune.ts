@@ -337,3 +337,5 @@ async function apply(args: readonly string[]): Promise<void> {
 
 const args = process.argv.slice(2);
 await (args.includes('--apply') ? apply(args) : propose(args));
+// As the CLI does: the agent client keeps the event loop alive after the last run.
+process.exit(0);
