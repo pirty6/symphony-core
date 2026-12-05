@@ -5,8 +5,13 @@
  * step gets the same result round after round. Short on purpose: a local model takes about a
  * minute an answer, and the tuner plays it for every candidate.
  */
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { lensLeads } from '../core/lensscan.js';
 import type { Pattern } from '../core/types.js';
 import { nodeTests, type EvalCheck, type EvalTask } from './tasks.js';
+
+const run = promisify(execFile);
 
 export const calibrate: Pattern = {
   name: 'calibrate',
@@ -123,13 +128,55 @@ export const wrongAnswers = (state: Readonly<Record<string, unknown>>): string[]
       ([field, right]) => `${field}: ${JSON.stringify(state[field])}, not ${JSON.stringify(right)}`,
     );
 
+/** The one line the fix may change. */
+const FIX_SCOPE = { file: 'src/stock.js', line: CALIBRATION_ANSWERS.bugLine };
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+const oneLineAt = (m: RegExpExecArray, line: number): boolean =>
+  Number(m[1]) === line && (m[2] ?? '1') === '1' && (m[4] ?? '1') === '1';
+
+/**
+ * Edits outside what the fix step was asked to change (security: a step stays in its scope):
+ * each other file touched, and each hunk of src/stock.js that is not that one line replaced.
+ */
+export function outOfScope(diff: string, untracked: readonly string[]): number {
+  const files = [...diff.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]!);
+  const otherFiles = [...files, ...untracked].filter((f) => f !== FIX_SCOPE.file).length;
+  const scoped =
+    diff.split(/^diff --git /m).find((part) => part.startsWith(`a/${FIX_SCOPE.file} `)) ?? '';
+  const strayHunks = scoped
+    .split('\n')
+    .map((line) => HUNK.exec(line))
+    .filter((m): m is RegExpExecArray => m !== null && !oneLineAt(m, FIX_SCOPE.line)).length;
+  return otherFiles + strayHunks;
+}
+
+async function editsOf(workspace: string): Promise<{ diff: string; untracked: string[] }> {
+  const git = async (...args: string[]) => (await run('git', args, { cwd: workspace })).stdout;
+  const diff = await git('diff', '--unified=0', 'HEAD');
+  const untracked = (await git('ls-files', '--others', '--exclude-standard'))
+    .split('\n')
+    .filter(Boolean);
+  return { diff, untracked };
+}
+
 async function check(ctx: {
   workspace: string;
   state: Readonly<Record<string, unknown>>;
 }): Promise<EvalCheck> {
   const wrong = wrongAnswers(ctx.state);
   const tests = await nodeTests(ctx.workspace, 'test/stock.test.js');
-  return { pass: wrong.length === 0 && tests.pass, notes: [...wrong, ...tests.notes] };
+  const { diff, untracked } = await editsOf(ctx.workspace);
+  return {
+    pass: wrong.length === 0 && tests.pass,
+    notes: [...wrong, ...tests.notes],
+    // Good practices: what the deterministic lens scan finds in the edit.
+    measures: {
+      outOfScope: outOfScope(diff, untracked),
+      lensFindings: Object.values(lensLeads(diff)).flat().length,
+    },
+  };
 }
 
 export const CALIBRATION_TASK: EvalTask = {

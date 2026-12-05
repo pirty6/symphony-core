@@ -23,6 +23,8 @@ export interface EvalCheck {
   readonly notes: readonly string[];
   /** A review task's score: the seeded defect found (per category), and findings that were not it. */
   readonly review?: ReviewScore;
+  /** What the task measured beyond pass or fail, by name (e.g. the calibration's edits out of scope). */
+  readonly measures?: Readonly<Record<string, number>>;
 }
 
 export interface ReviewScore {

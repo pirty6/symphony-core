@@ -70,6 +70,8 @@ export interface EvalResult {
   };
   /** A review task's score (see ReviewScore). */
   readonly review?: ReviewScore;
+  /** What the task's check measured beyond pass or fail (EvalCheck.measures). */
+  readonly measures?: Readonly<Record<string, number>>;
   /** What the run found: findings, and of its sub-answers how many are still open. */
   readonly evidence?: {
     readonly findings: number;
@@ -198,6 +200,7 @@ async function runTask(
       pattern: task.pattern,
       pass: verdict.pass,
       ...(verdict.review ? { review: verdict.review } : {}),
+      ...(verdict.measures ? { measures: verdict.measures } : {}),
       notes: [
         ...verdict.notes,
         ...(perf.outcome !== 'success' && perf.reason ? [perf.reason] : []),
