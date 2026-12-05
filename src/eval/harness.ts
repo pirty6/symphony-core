@@ -3,6 +3,7 @@
  * change to Symphony: solved or not, citations valid or not, tokens, time, models.
  * A change ships only if it keeps the solved count and the citation validity.
  */
+import { COST_SLACK, TIME_FLOOR_MS, TIME_SLACK } from '../core/slack.js';
 import { scrubbingOn, scrubValue } from '../core/scrub.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -429,15 +430,7 @@ export function summarize(results: readonly EvalResult[]): EvalSummary {
 
 const rate = (a: number, b: number) => (b === 0 ? 0 : a / b);
 
-/** Input tokens per run may grow this much over the baseline before it counts as worse. */
-export const COST_SLACK = 1.25;
-/** Wall time per run: looser, live latency is noisy. */
-export const TIME_SLACK = 1.5;
-/**
- * ...and only when it is also this much slower per run: a few hundred ms of engine time (a
- * scripted run) vary by more than 1.5x with the machine's load, which says nothing.
- */
-export const TIME_FLOOR_MS = 10_000;
+export { COST_SLACK, TIME_FLOOR_MS, TIME_SLACK };
 /** A step's cached share of input may drop this many points before it counts as worse. */
 export const CACHE_DROP = 0.15;
 /** Only steps with this much input in both reports are judged on their cache share. */

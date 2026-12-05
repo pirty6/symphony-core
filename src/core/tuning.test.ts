@@ -4,8 +4,8 @@ import type { Answer } from './scoreboard.js';
 import {
   agreement,
   applyPatch,
-  compareTrials,
   dimensionsFor,
+  improves,
   searchStep,
   type Candidate,
   type Dimension,
@@ -46,19 +46,27 @@ const answer = (firstTry: boolean): Answer => ({
 const trial = (c: Candidate, firstTries: number): Trial => ({
   ...c,
   outcome: {
+    rounds: 2,
     solved: 1,
     answers: [answer(firstTries > 0), answer(firstTries > 1)],
     results: { pick: ['a', 'a'] },
+    replayed: 1,
+    outOfScope: 0,
+    lensFindings: 0,
+    recordChars: 1000,
   },
 });
 
 const score = (extra: Partial<TrialScore>): TrialScore => ({
   solved: 1,
-  firstTry: 1,
   agreement: 1,
-  rejected: 0,
-  seconds: 10,
-  inputTokens: 100,
+  firstTry: 1,
+  replayed: 1,
+  outOfScope: 0,
+  lensFindings: 0,
+  seconds: 60,
+  inputTokens: 10_000,
+  recordChars: 50_000,
   ...extra,
 });
 
@@ -101,23 +109,33 @@ describe('agreement', () => {
   });
 });
 
-describe('compareTrials', () => {
-  it('ranks right answers above everything else', () => {
-    expect(compareTrials(score({ solved: 1, firstTry: 0.5 }), score({ solved: 0.5 }))).toBeLessThan(
-      0,
+describe('improves', () => {
+  it('takes an option better in one pillar and no worse in any', () => {
+    expect(improves(score({ agreement: 1 }), score({ agreement: 0.5 }))).toBe(true);
+  });
+
+  it('refuses a much faster option that gets a round wrong', () => {
+    expect(improves(score({ solved: 0.5, seconds: 10 }), score({ seconds: 60 }))).toBe(false);
+  });
+
+  it('refuses a more accurate option whose edits leave their scope', () => {
+    expect(improves(score({ agreement: 1, outOfScope: 1 }), score({ agreement: 0.5 }))).toBe(false);
+  });
+
+  it('does not count a slowdown within the slack as worse', () => {
+    expect(
+      improves(score({ agreement: 1, seconds: 80 }), score({ agreement: 0.5, seconds: 60 })),
+    ).toBe(true);
+  });
+
+  it('does not count a speed-up within the slack as better', () => {
+    expect(improves(score({ seconds: 50 }), score({ seconds: 60 }))).toBe(false);
+  });
+
+  it('refuses an option that costs measurably more tokens', () => {
+    expect(improves(score({ agreement: 1, inputTokens: 20_000 }), score({ agreement: 0.5 }))).toBe(
+      false,
     );
-  });
-
-  it('ranks accepted at the first try above agreement', () => {
-    expect(
-      compareTrials(score({ firstTry: 1, agreement: 0.5 }), score({ firstTry: 0.5 })),
-    ).toBeLessThan(0);
-  });
-
-  it('ranks agreement above time', () => {
-    expect(
-      compareTrials(score({ agreement: 1, seconds: 90 }), score({ agreement: 0.5 })),
-    ).toBeLessThan(0);
   });
 });
 

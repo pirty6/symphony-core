@@ -1,14 +1,17 @@
 /**
  * Tuning a model's profile by measurement: settings are tried one at a time (the best option of
- * each is kept before the next is tried), each candidate plays the calibration steps over several
- * rounds, and candidates are ranked by the rounds solved (right answers), then by what the engine
- * accepted at the first try, then by how often the same step got the same result across rounds,
- * then by time and tokens. No AI writes a prompt: every
- * candidate is one of a fixed list of declarative options.
+ * each is kept before the next is tried), each candidate plays the calibration task over several
+ * rounds, and is measured on every core pillar it can change: right answers, the same result
+ * round after round, edits kept in scope, clean edits, time, tokens and record size. An option
+ * replaces the current setting only when it is better in one measure and measurably worse in
+ * none, the rule every Symphony feature is held to; noisy measures (time, tokens, size) change
+ * only past eval --compare's slack. No AI writes a prompt: every candidate is one of a fixed list
+ * of declarative options.
  */
 import type { ModelProfile, PromptShape, Sampling, SessionShape } from './model-profiles.js';
 import type { Answer } from './scoreboard.js';
 import { REPEAT_SEED } from './server-checks.js';
+import { COST_SLACK, TIME_FLOOR_MS, TIME_SLACK } from './slack.js';
 
 /** What one option changes in a profile. */
 export interface ProfilePatch {
@@ -110,13 +113,22 @@ export interface Candidate {
   readonly label: string;
 }
 
-/** What a candidate's rounds of the calibration steps came to. */
+/** What a candidate's rounds of the calibration task came to. */
 export interface TrialOutcome {
+  readonly rounds: number;
   /** Rounds whose answers were right (the task's check passed), over all rounds. */
   readonly solved: number;
   readonly answers: readonly Answer[];
   /** Each step's accepted result per round (fingerprints), by step id. */
   readonly results: Readonly<Record<string, readonly string[]>>;
+  /** Rounds whose saved run replays exactly, over all rounds. */
+  readonly replayed: number;
+  /** Edits outside what the edit step was asked to change, per round. */
+  readonly outOfScope: number;
+  /** What the deterministic lens scan finds in the edits, per round. */
+  readonly lensFindings: number;
+  /** The saved run's size in characters, per round. */
+  readonly recordChars: number;
 }
 
 export interface Trial extends Candidate {
@@ -142,47 +154,104 @@ export function agreement(results: TrialOutcome['results']): number {
   return shares.length === 0 ? 0 : shares.reduce((a, b) => a + b, 0) / shares.length;
 }
 
+/** A candidate's measures, one or more per core pillar (README, "Core pillars"). */
 export interface TrialScore {
   readonly solved: number;
+  readonly agreement: number;
   /** Accepted at the first try, over the steps played. */
   readonly firstTry: number;
-  readonly agreement: number;
-  readonly rejected: number;
+  readonly replayed: number;
+  readonly outOfScope: number;
+  readonly lensFindings: number;
+  /** Model time per round. */
   readonly seconds: number;
+  /** Input tokens per round. */
   readonly inputTokens: number;
+  readonly recordChars: number;
 }
 
 const sum = (values: readonly (number | undefined)[]): number =>
   values.reduce<number>((a, b) => a + (b ?? 0), 0);
 
-export function scoreTrial(outcome: TrialOutcome): TrialScore {
-  const steps = outcome.answers.filter((a) => a.accepted || a.stuck).length;
+export function scoreTrial(o: TrialOutcome): TrialScore {
+  const steps = o.answers.filter((a) => a.accepted || a.stuck).length;
+  const perRound = (total: number) => (o.rounds === 0 ? 0 : total / o.rounds);
   return {
-    solved: outcome.solved,
-    firstTry: steps === 0 ? 0 : outcome.answers.filter((a) => a.firstTry).length / steps,
-    agreement: agreement(outcome.results),
-    rejected: outcome.answers.filter((a) => !a.accepted).length,
-    seconds: sum(outcome.answers.map((a) => a.seconds)),
-    inputTokens: sum(outcome.answers.map((a) => a.inputTokens)),
+    solved: o.solved,
+    agreement: agreement(o.results),
+    firstTry: steps === 0 ? 0 : o.answers.filter((a) => a.firstTry).length / steps,
+    replayed: o.replayed,
+    outOfScope: o.outOfScope,
+    lensFindings: o.lensFindings,
+    seconds: perRound(sum(o.answers.map((a) => a.seconds))),
+    inputTokens: perRound(sum(o.answers.map((a) => a.inputTokens))),
+    recordChars: o.recordChars,
   };
 }
 
-/** Negative when `a` is better: solved, first try, agreement, then fewer rejected, time, tokens. */
-export function compareTrials(a: TrialScore, b: TrialScore): number {
-  return (
-    b.solved - a.solved ||
-    b.firstTry - a.firstTry ||
-    b.agreement - a.agreement ||
-    a.rejected - b.rejected ||
-    a.seconds - b.seconds ||
-    a.inputTokens - b.inputTokens
-  );
+/** One measure of a pillar: which way is better, and for a noisy one how much counts as a change. */
+export interface PillarMeasure {
+  readonly pillar: string;
+  readonly measure: keyof TrialScore;
+  readonly higherIsBetter: boolean;
+  /** A noisy measure changes only past this factor... */
+  readonly slack?: number;
+  /** ...and by more than this much. */
+  readonly floor?: number;
 }
 
-/** The best of the trials; on a tie the earliest (the incumbent) stays. */
+export const PILLAR_MEASURES: readonly PillarMeasure[] = [
+  { pillar: 'Correctness', measure: 'solved', higherIsBetter: true },
+  { pillar: 'Determinism and auditability', measure: 'agreement', higherIsBetter: true },
+  { pillar: 'Determinism and auditability', measure: 'firstTry', higherIsBetter: true },
+  { pillar: 'Determinism and auditability', measure: 'replayed', higherIsBetter: true },
+  { pillar: 'Security', measure: 'outOfScope', higherIsBetter: false },
+  { pillar: 'Good practices', measure: 'lensFindings', higherIsBetter: false },
+  {
+    pillar: 'Speed',
+    measure: 'seconds',
+    higherIsBetter: false,
+    slack: TIME_SLACK,
+    floor: TIME_FLOOR_MS / 1000,
+  },
+  { pillar: 'Token cost', measure: 'inputTokens', higherIsBetter: false, slack: COST_SLACK },
+  { pillar: 'Memory', measure: 'recordChars', higherIsBetter: false, slack: COST_SLACK },
+];
+
+const EPSILON = 1e-9;
+
+/** Whether `a` is measurably worse than `b` in the measure (past its slack, for a noisy one). */
+function worseIn(m: PillarMeasure, a: TrialScore, b: TrialScore): boolean {
+  const [worse, better] = m.higherIsBetter
+    ? [b[m.measure], a[m.measure]]
+    : [a[m.measure], b[m.measure]];
+  if (m.slack === undefined) return worse - better > EPSILON;
+  return worse > better * m.slack && worse - better > (m.floor ?? 0);
+}
+
+export interface Weighing {
+  /** The measures `a` is better in than `b`, and those it is worse in. */
+  readonly better: readonly PillarMeasure[];
+  readonly worse: readonly PillarMeasure[];
+}
+
+export function weigh(a: TrialScore, b: TrialScore): Weighing {
+  return {
+    better: PILLAR_MEASURES.filter((m) => worseIn(m, b, a)),
+    worse: PILLAR_MEASURES.filter((m) => worseIn(m, a, b)),
+  };
+}
+
+/** The pillars' rule: better in at least one measure, measurably worse in none. */
+export function improves(a: TrialScore, b: TrialScore): boolean {
+  const { better, worse } = weigh(a, b);
+  return better.length > 0 && worse.length === 0;
+}
+
+/** The incumbent, replaced in turn by each option that improves on what holds the place. */
 const best = (trials: readonly Trial[]): Trial =>
   trials.reduce((winner, t) =>
-    compareTrials(scoreTrial(t.outcome), scoreTrial(winner.outcome)) < 0 ? t : winner,
+    improves(scoreTrial(t.outcome), scoreTrial(winner.outcome)) ? t : winner,
   );
 
 export interface SearchStep {
