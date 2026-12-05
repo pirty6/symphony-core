@@ -15,6 +15,7 @@ import { remoteDir, remoteElapsed, shellQuote } from './bench-host.js';
 import { workspaceTools } from './workspace-tools.js';
 
 const bench = workspaceTools().find((t) => t.name === 'bench.run')!;
+const profile = workspaceTools().find((t) => t.name === 'bench.profile')!;
 
 const root = mkdtempSync(join(tmpdir(), 'symphony-bench-host-'));
 /** The remote machine's home folder, played on this machine. */
@@ -324,6 +325,15 @@ describe('bench.run kept apart from other work on the host', SPAWNS, () => {
   it('limits each run on the host itself, so a lost connection cannot keep the core', async () => {
     await play({ command: 'true', reserveCore: true, timeoutMs: 30_000 });
     expect(readFileSync(limitedTo, 'utf8').trim()).toBe('30');
+  });
+
+  it('profiles on the host kept apart the same way, and gives the core back', async () => {
+    const r = await profile.run(
+      { commands: ["echo 'fibonacci 99.9%'"], host: 'ssh:tenstorrent', reserveCore: true },
+      ctx(workspace({})),
+    );
+    expect(r.output).toBe("$ echo 'fibonacci 99.9%'\nfibonacci 99.9%");
+    expect(sudoCalls().at(-1)).toMatch(/AllowedCPUs=$/);
   });
 
   it('says how the run was kept apart with the result', async () => {

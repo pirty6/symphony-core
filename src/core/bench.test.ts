@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { metricFrom, summarize } from './bench.js';
+import { metricFrom, readingFrom, summarize } from './bench.js';
 
 describe('metricFrom', () => {
   it('reads the capture group of the last match: the final result, not a warm-up line', () => {
@@ -17,6 +17,24 @@ describe('metricFrom', () => {
 
   it('names a broken pattern instead of measuring nothing', () => {
     expect(() => metricFrom('x', 'frame: (')).toThrow(/not a valid regular expression/);
+  });
+});
+
+describe('readingFrom', () => {
+  // The fibonacci trial: "%.3f" printed 0.000 once the code took nanoseconds.
+  it('knows how finely the number was printed', () => {
+    expect(readingFrom('elapsed_ms: 0.000', 'elapsed_ms: ([0-9.]+)')).toEqual({
+      value: 0,
+      resolution: 0.001,
+    });
+  });
+
+  it('reads the resolution of a whole number as one', () => {
+    expect(readingFrom('ops: 1200', 'ops: (\\d+)')?.resolution).toBe(1);
+  });
+
+  it('reads the resolution of scientific notation from its exponent', () => {
+    expect(readingFrom('t=1.5e-6 s', 't=(\\S+) s')?.resolution).toBe(1e-7);
   });
 });
 

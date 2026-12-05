@@ -4,7 +4,14 @@
  * facts, not an AI's report. Commands come from the run inputs or the
  * project's own test script, never from the AI.
  */
-import { metricFrom, summarize } from '../core/bench.js';
+import {
+  metricFrom,
+  readingFrom,
+  summarize,
+  PRIVILEGED_COMMAND,
+  WALL_CLOCK_RESOLUTION,
+  type Reading,
+} from '../core/bench.js';
 import { filesOf, scanDiff, TEST_FILE } from '../core/diffscan.js';
 import { addedTestBreaks, lensLeads } from '../core/lensscan.js';
 import { CODE_PILLARS, lensBrief } from '../core/pillars.js';
@@ -43,10 +50,7 @@ const NPM_NO_TEST = /no test specified/;
  * Long output keeps its head and tail, where failures and summaries are.
  */
 export function normalizeOutput(text: string, workspace = ''): string {
-  // oxlint-disable-next-line no-control-regex -- ANSI colour codes are what is being removed
-  let s = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n');
-  if (workspace) s = s.split(workspace).join('.');
-  s = s
+  const s = plainText(text, workspace)
     .replace(
       /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?/g,
       '<timestamp>',
@@ -57,12 +61,24 @@ export function normalizeOutput(text: string, workspace = ''): string {
     // The unit in the label instead: node --test's "duration_ms 90.7", "elapsed: 1.2".
     .replace(/\b(duration|elapsed|took|time)(_\w+)?([:=]?\s+)\d+(\.\d+)?\b/gi, '$1$2$3<duration>')
     .replace(/[ \t]+$/gm, '');
-  const lines = s.trim().split('\n');
-  if (lines.length <= MAX_LINES) return lines.join('\n');
-  const half = MAX_LINES / 2;
+  return headAndTail(s.trim(), MAX_LINES);
+}
+
+/** Output as text: no colour codes or carriage returns, the workspace path as ".". */
+function plainText(text: string, workspace: string): string {
+  // oxlint-disable-next-line no-control-regex -- ANSI colour codes are what is being removed
+  const s = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n');
+  return workspace ? s.split(workspace).join('.') : s;
+}
+
+/** Long text keeps its head and tail, where failures and summaries are. */
+function headAndTail(text: string, max: number): string {
+  const lines = text.split('\n');
+  if (lines.length <= max) return text;
+  const half = max / 2;
   return [
     ...lines.slice(0, half),
-    `… ${lines.length - MAX_LINES} lines omitted …`,
+    `… ${lines.length - max} lines omitted …`,
     ...lines.slice(-half),
   ].join('\n');
 }
@@ -204,6 +220,8 @@ export type BenchResult = {
   readonly value: number;
   readonly values: readonly number[];
   readonly spread: number;
+  /** The last digit the metric was printed to: a smaller change cannot show. */
+  readonly resolution: number;
   readonly output: string;
   readonly command: string;
 };
@@ -246,6 +264,7 @@ const benchFailed = (command: string, output: string): BenchResult => ({
   value: 0,
   values: [],
   spread: 0,
+  resolution: 0,
   output,
   command,
 });
@@ -262,8 +281,10 @@ function metricProblem(metric: string): string {
 
 const percent = (share: number): string => `${Math.round(share * 100)}%`;
 
-const sampleOf = (run: Execution, metric: string): number | undefined =>
-  metric ? metricFrom(run.raw, metric) : Number(run.elapsedMs.toFixed(1));
+const sampleOf = (run: Execution, metric: string): Reading | undefined =>
+  metric
+    ? readingFrom(run.raw, metric)
+    : { value: Number(run.elapsedMs.toFixed(1)), resolution: WALL_CLOCK_RESOLUTION };
 
 /** Where a benchmark plays: this machine, or another a person named. */
 type BenchHost = {
@@ -271,13 +292,14 @@ type BenchHost = {
   readonly label: string;
   /** Builds the code under test there, untimed, before the runs. */
   readonly build: () => Promise<Execution>;
-  readonly play: () => Promise<Execution>;
+  /** Runs a command there, kept apart from the host's other work as the plan says. */
+  readonly play: (command: string) => Promise<Execution>;
 };
 
 const localHost = (plan: BenchPlan, ctx: ToolContext): BenchHost => ({
   label: `this machine: ${cpus().length} cores, load ${loadavg()[0]!.toFixed(1)}`,
   build: () => execute(plan.build, ctx, plan.timeoutMs),
-  play: () => execute(plan.command, ctx, plan.timeoutMs),
+  play: (command) => execute(command, ctx, plan.timeoutMs),
 });
 
 const ISOLATION_LABEL: Readonly<Record<Isolation, string>> = {
@@ -298,8 +320,8 @@ async function remoteHost(
   return {
     label: `${describeHost(host)}: ${sync.raw.trim().split('\n').at(-1)!.trim()}, ${ISOLATION_LABEL[plan.isolation]}`,
     build: () => execute(buildCommandOn(host, dir, plan), ctx, plan.timeoutMs),
-    play: async () => {
-      const run = await execute(runCommandOn(host, dir, plan), ctx, plan.timeoutMs);
+    play: async (command) => {
+      const run = await execute(runCommandOn(host, dir, { ...plan, command }), ctx, plan.timeoutMs);
       const timed = remoteElapsed(run.raw);
       if (timed.elapsedMs === undefined)
         return {
@@ -327,7 +349,12 @@ async function buildOn(host: BenchHost, plan: BenchPlan, ctx: ToolContext): Prom
     : '';
 }
 
-type Played = { readonly samples: readonly number[]; readonly output: string };
+type Played = {
+  readonly samples: readonly number[];
+  /** The coarsest resolution any run printed. */
+  readonly resolution: number;
+  readonly output: string;
+};
 
 /** The warm-up runs, then the measured ones: their samples, or why one of them failed. */
 async function playRuns(
@@ -336,18 +363,21 @@ async function playRuns(
   ctx: ToolContext,
 ): Promise<Played | string> {
   const samples: number[] = [];
+  let resolution = 0;
   let output = '';
   for (let i = 0; i < plan.warmup + plan.runs; i++) {
-    const run = await host.play();
+    const run = await host.play(plan.command);
     output = normalizeOutput(run.raw, ctx.workspace);
     const label = i < plan.warmup ? `warm-up ${i + 1}` : `run ${i - plan.warmup + 1}`;
     if (run.failure) return `${label}: ${run.failure}\n${output}`.trim();
     const sample = sampleOf(run, plan.metric);
     if (sample === undefined)
       return `${label}: the output has no match for the metric /${plan.metric}/\n${output}`.trim();
-    if (i >= plan.warmup) samples.push(sample);
+    if (i < plan.warmup) continue;
+    samples.push(sample.value);
+    resolution = Math.max(resolution, sample.resolution);
   }
-  return { samples, output };
+  return { samples, resolution, output };
 }
 
 /**
@@ -373,15 +403,78 @@ export async function runBenchmark(
   const played = await playRuns(host, plan, ctx);
   if (typeof played === 'string') return benchFailed(plan.command, played);
   const { value, values, spread, range } = summarize(played.samples);
-  const summary = `${plan.runs} runs on ${host.label}: median ${value}, spread ${percent(spread)} (middle half), range ${percent(range)}`;
+  const summary = `${plan.runs} runs on ${host.label}: median ${value} (printed to ${played.resolution}), spread ${percent(spread)} (middle half), range ${percent(range)}`;
   return {
     passed: true,
     value,
     values,
     spread,
+    resolution: played.resolution,
     output: `${summary}\n${played.output}`.trim(),
     command: plan.command,
   };
+}
+
+/** Lines kept of each profiler's output: a report's head and its tail. */
+const PROFILE_LINES = 200;
+
+/** Which profilers the machine has, and whether perf is open to the run's user. */
+const PROFILER_PROBE = `printf 'profilers:'; for t in perf valgrind gprof py-spy xctrace sample; do command -v $t >/dev/null 2>&1 && printf ' %s' $t; done; echo; echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo n/a)"`;
+
+export type ProfileResult = {
+  readonly passed: boolean;
+  readonly tools: string;
+  readonly output: string;
+};
+
+const profileRefused = (output: string): ProfileResult => ({ passed: false, tools: '', output });
+
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+    : [];
+
+/** One profiler's output, numbers kept (unlike test output, durations are the data). */
+function profileSection(command: string, run: Execution, workspace: string): string {
+  const text = headAndTail(plainText(run.raw, workspace).trim(), PROFILE_LINES);
+  return [`$ ${command}`, ...(run.failure ? [run.failure] : []), text].join('\n');
+}
+
+/**
+ * Profile where the benchmark is measured, the way it is measured: on the same machine, the
+ * same build, kept apart the same way (lock, core, no push, time limit). The commands run with
+ * the run's own rights: one that would use sudo or reach another machine is refused, since
+ * only the engine reaches the host and nothing changes the machine's settings. With no
+ * commands it only says which profilers the machine has.
+ */
+export async function runProfile(
+  args: Readonly<Record<string, unknown>>,
+  ctx: ToolContext,
+): Promise<ProfileResult> {
+  if (ctx.runsCode === false)
+    return profileRefused('not run: remote callers do not run commands here');
+  const commands = stringList(args.commands);
+  const privileged = commands.filter((c) => new RegExp(PRIVILEGED_COMMAND).test(c));
+  if (privileged.length > 0)
+    return profileRefused(
+      `refused: profilers run with the run's own rights, and only the engine reaches the benchmark machine: ${privileged.join('; ')}`,
+    );
+  const plan = benchPlan(args);
+  const host = await hostFor(plan, ctx);
+  if (typeof host === 'string') return profileRefused(host);
+  const probe = await host.play(PROFILER_PROBE);
+  const tools = plainText(probe.raw, ctx.workspace).trim();
+  if (commands.length === 0) return { passed: !probe.failure, tools, output: '' };
+  const built = await buildOn(host, plan, ctx);
+  if (built) return { passed: false, tools, output: built };
+  const sections: string[] = [];
+  let passed = true;
+  for (const command of commands) {
+    const run = await host.play(command);
+    passed &&= !run.failure;
+    sections.push(profileSection(command, run, ctx.workspace));
+  }
+  return { passed, tools, output: sections.join('\n\n') };
 }
 
 export type WorkspaceDiff = {
@@ -625,9 +718,16 @@ export function workspaceTools(): ToolSpec[] {
     {
       name: 'bench.run',
       description:
-        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `build` runs first, untimed, on the same machine; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
-      outputs: ['passed', 'value', 'values', 'spread', 'output', 'command'],
+        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `build` runs first, untimed, on the same machine; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), resolution (the last digit the metric was printed to), output, command }.',
+      outputs: ['passed', 'value', 'values', 'spread', 'resolution', 'output', 'command'],
       run: runBenchmark,
+    },
+    {
+      name: 'bench.profile',
+      description:
+        "Run profiler `commands` where the benchmark is measured (this machine, or the `host` named), after `build`, kept apart like a measurement; never with sudo or on another machine by themselves. { passed, tools (the profilers there, and perf's access), output (each command's output, numbers kept) }.",
+      outputs: ['passed', 'tools', 'output'],
+      run: runProfile,
     },
     {
       name: 'files.read',

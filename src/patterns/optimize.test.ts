@@ -29,11 +29,12 @@ function play(over: Partial<DemoScript> = {}, context: Record<string, unknown> =
 const designed = demo.agents!.designBench!({}, 1).updates;
 
 /** The benchmark as the engine reports it, with a median of `value`. */
-const bench = (value: number, spread = 0.01) => ({
+const bench = (value: number, spread = 0.01, resolution = 0.01) => ({
   passed: true,
   value,
   values: [value],
   spread,
+  resolution,
   output: `5 runs: median ${value}`,
   command: 'node bench/explosion.js',
 });
@@ -113,11 +114,39 @@ describe('optimize', () => {
     expect(ran('measureBaseline')).toBe(0);
   });
 
+  it('refuses profiler commands that would use sudo: the engine alone reaches the machine', () => {
+    const { ran, end } = play({
+      agents: {
+        planProfile: () => ({
+          updates: { profileCommands: ['sudo perf stat ./bench/bench_fib'] },
+          verdict: { outcome: 'applied', confidence: 0.9, shouldTerminate: false, reason: 'x' },
+        }),
+      },
+    });
+    expect(end).toBe('planProfile');
+    expect(ran('runProfile')).toBe(0);
+  });
+
+  // The fibonacci trial: "%.3f" printed 0.000 once the code took nanoseconds.
+  it('records a cost below what the benchmark can show as below it, not as 0', () => {
+    const { state } = play({ tools: { measure: () => bench(0, 0, 0.001) } });
+    expect(state.history).toEqual([
+      'round 1 · ALGORITHMIC · 48.2 -> below 0.001 (what the benchmark can show)',
+    ]);
+  });
+
+  it('sends back a benchmark too coarse to show a large gain', () => {
+    const { ran, state } = play({ tools: { measureBaseline: () => bench(1.3, 0.01, 0.1) } });
+    expect(ran('approveBench')).toBe(0);
+    expect(state.benchProblem).toMatch(/^the baseline reads 1.3 printed to 0.1/);
+  });
+
   it('refuses a micro detection that skipped the system and algorithmic levels', () => {
     const { ran, end } = play({
       agents: {
         detect: () => ({
           updates: {
+            profile: 'perf annotate: the distance check is the hottest line',
             level: 'MICRO',
             ruledOut: [],
             hotspots: ['src/particles.ts:44 — 71% of the benchmark — the distance check'],
@@ -136,6 +165,7 @@ describe('optimize', () => {
       agents: {
         detect: () => ({
           updates: {
+            profile: 'perf stat: the HUD draws in 4% of the frame',
             level: 'SYSTEM',
             ruledOut: [],
             hotspots: ['src/hud.ts:9 — 4% of the benchmark — draws the score'],
@@ -181,7 +211,7 @@ describe('optimize', () => {
       tools: { captureDiff: freshEdits(), measure: () => bench([40, 30][n++]!) },
     });
     expect(r.state.outcome).toBe('success');
-    expect(ran('profile')).toBe(2);
+    expect(ran('runProfile')).toBe(2);
     expect(state.history).toEqual([
       'round 1 · ALGORITHMIC · 48.2 -> 40',
       'round 2 · ALGORITHMIC · 40 -> 30',

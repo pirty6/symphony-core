@@ -19,13 +19,34 @@ export interface BenchSummary {
 /** A spread worse than any real one: the runs vary around a median of zero. */
 const NO_MEDIAN_SPREAD = 1;
 
-const NUMBER = /-?\d+(?:\.\d+)?(?:e[-+]?\d+)?/i;
+const NUMBER = /-?\d+(?:\.(\d+))?(?:e([-+]?\d+))?/i;
+
+/** A number as a benchmark printed it. */
+export interface Reading {
+  readonly value: number;
+  /** Its last printed digit: 0.001 for "0.250", 10 for "1.5e2". Smaller changes cannot show. */
+  readonly resolution: number;
+}
+
+/** The resolution a wall-clock sample is kept at (milliseconds, one decimal). */
+export const WALL_CLOCK_RESOLUTION = 0.1;
+
+/**
+ * Commands that would act with more rights than the run's, or on another machine by
+ * themselves: the engine alone reaches the benchmark host, and nothing runs as root.
+ */
+export const PRIVILEGED_COMMAND = '(^|[;&|( ])(sudo|doas|su|pkexec|ssh|scp|rsync)( |$)';
 
 /**
  * The number `pattern` finds in `output`, from its last match (a benchmark prints its
  * result last): the first capture group if it has one, else the whole match.
  */
 export function metricFrom(output: string, pattern: string): number | undefined {
+  return readingFrom(output, pattern)?.value;
+}
+
+/** metricFrom, with how finely the number was printed. */
+export function readingFrom(output: string, pattern: string): Reading | undefined {
   let re: RegExp;
   try {
     re = new RegExp(pattern, 'g');
@@ -36,8 +57,11 @@ export function metricFrom(output: string, pattern: string): number | undefined 
   }
   const last = [...output.matchAll(re)].at(-1);
   const text = last?.[1] ?? last?.[0];
-  const number = text?.match(NUMBER)?.[0];
-  return number === undefined ? undefined : Number(number);
+  const number = text?.match(NUMBER);
+  if (!number) return undefined;
+  const decimals = number[1]?.length ?? 0;
+  const exponent = Number(number[2] ?? 0);
+  return { value: Number(number[0]), resolution: Number(`1e${exponent - decimals}`) };
 }
 
 /** The value at share `p` of sorted samples, interpolated between neighbours. */

@@ -159,9 +159,15 @@ describe('bench.run', () => {
       { command: 'node bench.js', metric: FRAME, runs: 3 },
       ctx(frameBench([100, 10, 12, 11])),
     );
-    expect(r).toMatchObject({ passed: true, value: 11, values: [10, 12, 11], spread: 0.0909 });
+    expect(r).toMatchObject({
+      passed: true,
+      value: 11,
+      values: [10, 12, 11],
+      spread: 0.0909,
+      resolution: 1,
+    });
     expect(r.output).toMatch(
-      /^3 runs on this machine: \d+ cores, load [\d.]+: median 11, spread 9% \(middle half\), range 18%/,
+      /^3 runs on this machine: \d+ cores, load [\d.]+: median 11 \(printed to 1\), spread 9% \(middle half\), range 18%/,
     );
   });
 
@@ -227,6 +233,43 @@ describe('bench.run', () => {
 });
 
 // git spawns: 0.2-0.6 s per test alone, over 5 s when the machine is loaded (seen locally and on CI).
+describe('bench.profile', () => {
+  it('builds first and keeps the numbers a profiler prints', async () => {
+    const r = await tool('bench.profile').run(
+      { build: "echo '55.04 msec task-clock' > stat.txt", commands: ['cat stat.txt'] },
+      ctx(dir()),
+    );
+    expect(r).toMatchObject({ passed: true, output: '$ cat stat.txt\n55.04 msec task-clock' });
+  });
+
+  // The fibonacci trial: the profile step ran sudo on the benchmark machine and left a setting changed.
+  it('refuses a profiler command that would use sudo, and runs none of them', async () => {
+    const d = dir();
+    const r = await tool('bench.profile').run(
+      { commands: ['touch ran', 'sudo perf stat ./bench'] },
+      ctx(d),
+    );
+    expect(r).toMatchObject({
+      passed: false,
+      output: expect.stringMatching(/^refused: .*sudo perf stat/),
+    });
+    expect(existsSync(join(d, 'ran'))).toBe(false);
+  });
+
+  it('refuses a profiler command that would reach another machine by itself', async () => {
+    const r = await tool('bench.profile').run(
+      { commands: ['ssh tenstorrent perf top'] },
+      ctx(dir()),
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('says which profilers the machine has', async () => {
+    const r = await tool('bench.profile').run({ commands: [] }, ctx(dir()));
+    expect(r.tools).toMatch(/^profilers:.*\nperf_event_paranoid=/);
+  });
+});
+
 describe('tests.run reuse', { timeout: 30_000 }, () => {
   it('a baseline on an unchanged workspace is reused; any change runs it again', async () => {
     const d = dir();

@@ -155,6 +155,7 @@ describe('sources.catalog', () => {
       'sources.catalog',
       'tests.run',
       'bench.run',
+      'bench.profile',
       'files.read',
       'git.pr',
       'git.diff',

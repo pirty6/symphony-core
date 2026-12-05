@@ -540,8 +540,11 @@ are still the oracle for behaviour.
    command you give is kept. The engine runs it before every measurement, untimed, on the machine
    that measures, so every re-measure benchmarks the edited code as built to ship. If the
    middle half of the runs differ by more than `maxSpread`, the benchmark is sent back to control
-   its environment (bounded). One outlier does not count against it, just as it does not move
-   the median; the full range stays in the record. On a busy machine, name another one in
+   its environment (bounded); one outlier does not count against it, just as it does not move
+   the median; the full range stays in the record. It is also sent back when the baseline is
+   printed too coarsely for a 100× gain to still show (under 1,000 steps of its last digit):
+   `bench.run` reports that digit (`benchResolution`), and a cost that falls below it is recorded
+   as "below" it, not as 0. On a busy machine, name another one in
    `benchHost`: `ssh:<host>` (a machine on your network, by name or `~/.ssh/config` alias,
    reached with your key and never a password prompt) or `codespace:<name>`. Only you can set it,
    because it copies your code to that machine. The workspace is copied there before each
@@ -556,8 +559,12 @@ are still the oracle for behaviour.
    credentials (tokens, ssh agent, `gh` login, a codespace's credential helper) and with every
    `git push` rewritten to a URL that cannot be reached.
    **👤 Approve** the benchmark and its metric. Its files are then locked: an edit that touches them is not measured.
-3. **Detect, top-down.** An executor profiles the benchmark (scripts in the run's scratch
-   folder only). An assessor then names the biggest sink and its level:
+3. **Detect, top-down.** The engine profiles where it measures. It first lists the profilers on
+   the benchmark machine (and whether `perf` is open to the run there). A read-only assessor
+   writes `profileCommands`. The engine builds, then runs them on that machine under the same
+   lock, core, no-push environment and time limit as a measurement. Commands that use `sudo`, `ssh`
+   or the like are refused, so the AI never reaches the machine or changes its settings by itself.
+   An assessor then names the biggest sink and its level from that output:
    - **SYSTEM**: utilization, balance between resources, and whether work runs on the right one.
    - **ALGORITHMIC**: work that a better algorithm or data structure removes.
    - **MICRO**: the hot inner loop, line by line.
@@ -594,7 +601,7 @@ flowchart TD
   n_gaveUp(["Gave up · failed"])
   n_baselinePhase[["Green baseline · 2 steps"]]
   n_benchPhase[["Benchmark · 10 steps"]]
-  n_detectPhase[["Detect · 4 steps"]]
+  n_detectPhase[["Detect · 6 steps"]]
   n_solvePhase[["Plan the solution · 2 steps"]]
   n_editPhase[["Edit and verify · 20 steps"]]
   n_checkPhase[["Check · 11 steps"]]
@@ -634,7 +641,7 @@ flowchart TD
 | --- | --- | --- |
 | Green baseline | Tests must pass before anything changes | Run tests first → Green? |
 | Benchmark | Repeatable, quick, representative, responsive: measured by the engine | Note what was given → Set up the benchmark → Measure the baseline → Consistent? → Not usable → Try another? → Lock the benchmark → Approve benchmark → Start round 1 → Snapshot workspace |
-| Detect | Where the time goes, top-down: system, algorithmic, micro | Gather data → Detect the sink → Big enough? → Gains to keep? |
+| Detect | Where the time goes, top-down: system, algorithmic, micro | Which profilers? → Plan the profile → Profile → Detect the sink → Big enough? → Gains to keep? |
 | Plan the solution | At the level the problem was found, with its trade-offs | Plan the solution → Approve plan |
 | Edit and verify | Edit; the engine diffs and runs the tests; failures are triaged | Edit → Capture diff → Anything new? → No progress → Run tests → Lint? → No lint run → Run lint → Count attempt → Tests pass? → Attempts left? → Triage failure → Environment? → Run the tests again? → Run again → The reviewed patch? → Back to the reviewed patch → Diagnosis wrong? → Diagnose again? → Back to diagnosis |
 | Check | The engine plays the untouched benchmark again | Benchmark untouched? → Same benchmark? → Benchmark changed → Measure → Faster? → No gain → Attempts left? → Record the gain → Target met? → Another round? → Next round |

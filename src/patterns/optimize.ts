@@ -1,3 +1,4 @@
+import { PRIVILEGED_COMMAND } from '../core/bench.js';
 import type { Pattern } from '../core/types.js';
 import { withState } from './phases/debate.js';
 import { editVerifyPhase } from './phases/editVerify.js';
@@ -17,6 +18,15 @@ const LEVELS = '["SYSTEM", "ALGORITHMIC", "MICRO"]';
 const IMPROVED =
   'benchPassed && if(lowerIsBetter, value <= startValue * (1 - minGain), value >= startValue * (1 + minGain))';
 
+/**
+ * Steps of its resolution a cost must span when the benchmark is set up: a 100× gain then
+ * still shows as 10 steps, instead of reading as 0.
+ */
+const RESPONSIVE_STEPS = 1000;
+
+/** A cost printed as less than its last digit: it is somewhere below it, not 0. */
+const BELOW_RESOLUTION = 'lowerIsBetter && value < benchResolution';
+
 const TARGET_MET =
   'targetValue == 0 || if(lowerIsBetter, value <= targetValue, value >= targetValue)';
 
@@ -25,7 +35,7 @@ const TARGET_MET =
  * that was given is kept; otherwise the benchmark step chooses it and says why.
  */
 const CHOOSE_METRIC =
-  'If `givenMetric` is set, measure exactly that and name it. Otherwise choose the metric that best measures `target`: the cost the person actually feels in that situation (frame time for a frame-rate drop, p95 or p99 latency for slow requests, items per second for a batch job, peak memory for memory pressure, time to first screen for a slow start). Prefer a worst-case statistic (p95, p99, max) when spikes are the problem and the median when steady cost is, and a quantity that falls in proportion to the work removed (frame time in ms rather than fps). Wall-clock time of the whole command (leave `metric` empty: the engine times it) is right only when that duration is the problem (a build, a CLI command); say so in `metricReason`. Set `lowerIsBetter` to match (false for throughput).';
+  'If `givenMetric` is set, measure exactly that and name it. Otherwise choose the metric that best measures `target`: the cost the person actually feels in that situation (frame time for a frame-rate drop, p95 or p99 latency for slow requests, items per second for a batch job, peak memory for memory pressure, time to first screen for a slow start). Prefer a worst-case statistic (p95, p99, max) when spikes are the problem and the median when steady cost is, and a quantity that falls in proportion to the work removed (frame time in ms rather than fps). Wall-clock time of the whole command (leave `metric` empty: the engine times it) is right only when that duration is the problem (a build, a CLI command); say so in `metricReason`. Set `lowerIsBetter` to match (false for throughput). Print the metric with enough digits that a result 1000 times better still shows as a number other than 0 (e.g. printf %.6g, or a smaller unit such as ns); a benchmark that cannot see the change is no longer responsive.';
 
 /**
  * A debug build runs slower, and slower in other places, than the one that ships: the
@@ -58,7 +68,7 @@ const edit = editVerifyPhase({
   success: 'checkBench',
   reviewedExit: 'acceptAnyway',
   giveUp: 'gaveUp',
-  rediagnose: { node: 'profile', gaps: 'detectGaps' },
+  rediagnose: { node: 'planProfile', gaps: 'detectGaps' },
 });
 const prReview = prReviewPhase({
   subject: 'target',
@@ -237,6 +247,26 @@ export const optimize: Pattern = {
       { name: 'value', type: 'number', description: 'The metric after the last change' },
       { name: 'targetMet', type: 'boolean' },
       {
+        name: 'benchResolution',
+        type: 'number',
+        description: 'The last digit the metric is printed to: a smaller change cannot show',
+      },
+      {
+        name: 'profileTools',
+        type: 'string',
+        description: 'The profilers on the benchmark machine, and whether perf is open there',
+      },
+      {
+        name: 'profileCommands',
+        type: 'string[]',
+        description: 'Profiler commands the engine runs where the benchmark is measured',
+      },
+      {
+        name: 'profileOutput',
+        type: 'string',
+        description: 'What those commands printed, run by the engine',
+      },
+      {
         name: 'profile',
         type: 'string',
         description: 'Commands run and where the time goes, at each level',
@@ -317,7 +347,7 @@ export const optimize: Pattern = {
       id: 'detectPhase',
       label: 'Detect',
       description: 'Where the time goes, top-down: system, algorithmic, micro',
-      nodes: ['profile', 'detect', 'bigSink', 'improvedBefore'],
+      nodes: ['probeProfilers', 'planProfile', 'runProfile', 'detect', 'bigSink', 'improvedBefore'],
     },
     {
       id: 'solvePhase',
@@ -449,6 +479,7 @@ export const optimize: Pattern = {
         value: 'baselineValue',
         values: 'benchValues',
         spread: 'benchSpread',
+        resolution: 'benchResolution',
         output: 'benchOutput',
       },
     },
@@ -456,7 +487,7 @@ export const optimize: Pattern = {
       id: 'benchSound',
       kind: 'condition',
       label: 'Consistent?',
-      expression: 'benchPassed && benchSpread <= maxSpread',
+      expression: `benchPassed && benchSpread <= maxSpread && (!lowerIsBetter || baselineValue >= benchResolution * ${RESPONSIVE_STEPS})`,
     },
     {
       id: 'benchRejectedRun',
@@ -466,7 +497,7 @@ export const optimize: Pattern = {
         { field: 'benchDesigns', expr: 'benchDesigns + 1' },
         {
           field: 'benchProblem',
-          expr: 'if(benchPassed, "the middle half of the runs differ by " + text(benchSpread) + " of the median, more than " + text(maxSpread), "the benchmark failed: " + benchOutput)',
+          expr: `if(!benchPassed, "the benchmark failed: " + benchOutput, if(benchSpread > maxSpread, "the middle half of the runs differ by " + text(benchSpread) + " of the median, more than " + text(maxSpread), "the baseline reads " + text(baselineValue) + " printed to " + text(benchResolution) + ": a 100 times faster result would read as almost nothing; print more digits or a smaller unit"))`,
         },
       ],
     },
@@ -526,13 +557,22 @@ export const optimize: Pattern = {
       output: { hash: 'baseDiffHash' },
     },
     {
-      id: 'profile',
+      id: 'probeProfilers',
+      kind: 'tool',
+      label: 'Which profilers?',
+      tool: 'bench.profile',
+      args: { commands: [] },
+      inputs: { host: 'benchHost', timeoutMs: 'benchTimeoutMs' },
+      output: { tools: 'profileTools' },
+    },
+    {
+      id: 'planProfile',
       kind: 'agent',
-      role: 'executor',
-      label: 'Gather data',
+      role: 'assessor',
+      label: 'Plan the profile',
       ...ROUND_VISITS,
       directive:
-        'Find out where the cost `metricName` measures goes (time, memory, I/O…), from the big picture down. Run `benchCommand` under a profiler or with instrumentation that fits the stack (e.g. node --cpu-prof, perf, py-spy, dotnet-trace, a GPU frame capture). Profile the same build (`buildCommand`) (adding debug symbols such as -g is fine; turning optimizations off is not). Never change project files: put scripts and profiles in the scratch folder of the run. Cover three levels: SYSTEM (how busy each resource is: CPU cores, GPU, memory, disk, network; whether the work is balanced between them; whether each task runs on the right resource, and time spent waiting), ALGORITHMIC (the phases and functions that take the most time and the work they do: repeated or needless work, complexity, data structures) and MICRO (the hottest lines of the hottest inner loops). Write in `profile` each command you ran and the numbers it gave, as shares of that cost. If `detectGaps` is set, the last plan did not hold: gather the data it says was missing.',
+        "Plan how to find out where the cost `metricName` measures goes (time, memory, I/O…), from the big picture down. Read the code; you run nothing. Write `profileCommands`: shell commands the engine runs where the benchmark is measured (`benchHost`, or this machine), in a copy of the workspace, right after building it with `buildCommand`, kept apart from other work the same way as the benchmark. Use only the profilers `profileTools` lists, with the run's own rights: never sudo, never another machine (the engine is already there), never a change to the machine's settings; if perf_event_paranoid keeps perf from the run, use another way (valgrind --tool=callgrind, gprof, instrumentation). Profile the same build: adding debug symbols (e.g. a separate build with -g) is fine, turning optimizations off is not. Cover three levels: SYSTEM (how busy each resource is: CPU cores, GPU, memory, disk, network; whether the work is balanced and on the right resource; time spent waiting), ALGORITHMIC (the functions that take the most and the work they do) and MICRO (the hottest lines of the hottest loops). Print reports as text (e.g. perf report --stdio). If `detectGaps` is set, the last plan did not hold: profile what it says was missing.",
       reads: [
         'target',
         'scenario',
@@ -540,12 +580,36 @@ export const optimize: Pattern = {
         'buildCommand',
         'benchCommand',
         'benchOutput',
+        'benchHost',
+        'profileTools',
         'history',
         'detectGaps',
       ],
-      writes: ['profile'],
+      writes: ['profileCommands'],
       retries: 2,
-      checks: [{ expr: 'len(profile) > 0', message: 'Write what you ran and what it measured.' }],
+      checks: [
+        { expr: 'len(profileCommands) > 0', message: 'List the profiler commands to run.' },
+        {
+          expr: `len(positions(profileCommands, "${PRIVILEGED_COMMAND}")) == 0`,
+          message:
+            "Profilers run with the run's own rights, and only the engine reaches the benchmark machine: no sudo, ssh or the like.",
+        },
+      ],
+    },
+    {
+      id: 'runProfile',
+      kind: 'tool',
+      label: 'Profile',
+      tool: 'bench.profile',
+      ...ROUND_VISITS,
+      inputs: {
+        commands: 'profileCommands',
+        build: 'buildCommand',
+        host: 'benchHost',
+        reserveCore: 'benchReserveCore',
+        timeoutMs: 'benchTimeoutMs',
+      },
+      output: { output: 'profileOutput' },
     },
     {
       id: 'detect',
@@ -554,9 +618,17 @@ export const optimize: Pattern = {
       label: 'Detect the sink',
       ...ROUND_VISITS,
       directive:
-        'From `profile` only, find the biggest performance sink of the benchmark and the level to solve it at, top-down. SYSTEM first: is a resource over-used while another idles, is work on the wrong resource, does it wait (I/O, locks, synchronization)? Then ALGORITHMIC: can work be removed with a better algorithm or data structure? MICRO last: a hot inner loop, line by line (branches, memory access, instruction cost). Set `level` to the first level that explains the cost, and in `ruledOut` give one entry per higher level with the numbers that rule it out. List `hotspots` as "path:line — N% of the benchmark — what it does", biggest first, and set `sinkShare` to the share (0-100) of the benchmark the sink you would fix takes. Every number comes from `profile`; `history` holds the earlier rounds.',
-      reads: ['target', 'scenario', 'metricName', 'profile', 'history', 'detectGaps'],
-      writes: ['level', 'ruledOut', 'hotspots', 'sinkShare'],
+        'From `profileOutput` only (what the engine ran: `profileCommands`), find the biggest performance sink of the benchmark and the level to solve it at, top-down. SYSTEM first: is a resource over-used while another idles, is work on the wrong resource, does it wait (I/O, locks, synchronization)? Then ALGORITHMIC: can work be removed with a better algorithm or data structure? MICRO last: a hot inner loop, line by line (branches, memory access, instruction cost). Set `level` to the first level that explains the cost, and in `ruledOut` give one entry per higher level with the numbers that rule it out. List `hotspots` as "path:line — N% of the benchmark — what it does", biggest first, and set `sinkShare` to the share (0-100) of the benchmark the sink you would fix takes. Every number comes from `profileOutput`; `history` holds the earlier rounds. In `profile`, sum up what each command measured, as shares of the cost, level by level.',
+      reads: [
+        'target',
+        'scenario',
+        'metricName',
+        'profileCommands',
+        'profileOutput',
+        'history',
+        'detectGaps',
+      ],
+      writes: ['profile', 'level', 'ruledOut', 'hotspots', 'sinkShare'],
       retries: 2,
       checks: [
         {
@@ -695,6 +767,7 @@ export const optimize: Pattern = {
         value: 'value',
         values: 'benchValues',
         spread: 'benchSpread',
+        resolution: 'benchResolution',
         output: 'benchOutput',
       },
     },
@@ -724,7 +797,7 @@ export const optimize: Pattern = {
       assign: [
         {
           field: 'history',
-          expr: 'append(history, "round " + text(rounds + 1) + " · " + level + " · " + text(startValue) + " -> " + text(value))',
+          expr: `append(history, "round " + text(rounds + 1) + " · " + level + " · " + text(startValue) + " -> " + if(${BELOW_RESOLUTION}, "below " + text(benchResolution) + " (what the benchmark can show)", text(value)))`,
         },
         { field: 'targetMet', expr: TARGET_MET },
         { field: 'failureKind', expr: '""' },
@@ -792,8 +865,10 @@ export const optimize: Pattern = {
     { id: 'approve-first', from: 'approveBench', to: 'firstRound', branch: 'approved' },
     { id: 'approve-rejected', from: 'approveBench', to: 'benchRejected', branch: 'rejected' },
     { id: 'first-snapshot', from: 'firstRound', to: 'snapshot' },
-    { id: 'snapshot-profile', from: 'snapshot', to: 'profile' },
-    { id: 'profile-detect', from: 'profile', to: 'detect' },
+    { id: 'snapshot-probe', from: 'snapshot', to: 'probeProfilers' },
+    { id: 'probe-plan', from: 'probeProfilers', to: 'planProfile' },
+    { id: 'plan-run', from: 'planProfile', to: 'runProfile' },
+    { id: 'run-detect', from: 'runProfile', to: 'detect' },
     { id: 'detect-big', from: 'detect', to: 'bigSink' },
     { id: 'big-plan', from: 'bigSink', to: 'planFix', branch: 'then' },
     { id: 'big-before', from: 'bigSink', to: 'improvedBefore', branch: 'else' },
@@ -836,7 +911,7 @@ export const optimize: Pattern = {
       branch: 'else',
       label: 'rounds spent',
     },
-    { id: 'next-profile', from: 'nextRound', to: 'profile', label: 'find the next sink' },
+    { id: 'next-profile', from: 'nextRound', to: 'planProfile', label: 'find the next sink' },
     ...prReview.edges,
     { id: 'reached-optimized', from: 'reachedTarget', to: 'optimized', branch: 'then' },
     { id: 'reached-short', from: 'reachedTarget', to: 'shortOfTarget', branch: 'else' },
@@ -864,15 +939,16 @@ export const optimize: Pattern = {
         },
         verdict: v('benchmark written'),
       }),
-      profile: () => ({
+      planProfile: () => ({
         updates: {
-          profile:
-            'node --cpu-prof bench/explosion.js: main thread 97% busy, GPU 35%; collide() 71% of the frame, update() 12%',
+          profileCommands: ['node --cpu-prof --cpu-prof-dir=/tmp/prof bench/explosion.js'],
         },
-        verdict: v('profiled'),
+        verdict: v('profile planned'),
       }),
       detect: () => ({
         updates: {
+          profile:
+            'node --cpu-prof: main thread 97% busy, GPU 35%; collide() 71% of the frame, update() 12%',
           level: 'ALGORITHMIC',
           ruledOut: [
             'SYSTEM: the frame is CPU-bound and collision is CPU work on the right resource; moving it to another core keeps the same 71%',
@@ -919,6 +995,7 @@ export const optimize: Pattern = {
         value: 48.2,
         values: [48.2, 47.9, 48.6, 48.1, 48.4],
         spread: 0.0145,
+        resolution: 0.01,
         output: '5 runs: median 48.2, spread 1%',
         command: 'node bench/explosion.js',
       }),
@@ -928,6 +1005,16 @@ export const optimize: Pattern = {
         files: ['bench/explosion.js'],
       }),
       snapshot: () => ({ diff: '', hash: 'base', files: [] }),
+      probeProfilers: () => ({
+        passed: true,
+        tools: 'profilers: perf\nperf_event_paranoid=2',
+        output: '',
+      }),
+      runProfile: () => ({
+        passed: true,
+        tools: 'profilers: perf\nperf_event_paranoid=2',
+        output: '$ node --cpu-prof bench/explosion.js\ncollide 71.0%  update 12.0%  render 9.0%',
+      }),
       captureDiff: () => ({
         diff: '--- a/src/particles.ts\n+++ b/src/particles.ts\n+const grid = new Grid(64);',
         hash: 'grid-1',
@@ -944,6 +1031,7 @@ export const optimize: Pattern = {
         value: 21.5,
         values: [21.5, 21.3, 21.9, 21.4, 21.6],
         spread: 0.0279,
+        resolution: 0.01,
         output: '5 runs: median 21.5, spread 3%',
         command: 'node bench/explosion.js',
       }),
