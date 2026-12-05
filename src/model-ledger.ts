@@ -23,7 +23,13 @@ async function serve(args: readonly string[]): Promise<void> {
   if (!upstream)
     throw new Error('set SYMPHONY_MODEL_UPSTREAM (e.g. http://198.168.20.25:8000) or --upstream');
   const port = Number(option(args, '--port') ?? DEFAULT_PORT);
-  const ledger = await startLedger({ upstream, dir: DIR, port });
+  const modelProfile = process.env.SYMPHONY_MODEL_PROFILE?.trim();
+  const ledger = await startLedger({
+    upstream,
+    dir: DIR,
+    port,
+    ...(modelProfile ? { modelProfile } : {}),
+  });
   console.log(`model ledger: ${ledger.url} -> ${upstream}`);
   console.log(`set SYMPHONY_MODEL_URL=${ledger.url}; exchanges go to ${DIR}`);
 }

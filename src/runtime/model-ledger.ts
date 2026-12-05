@@ -10,6 +10,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { answerFrom, type Exchange } from '../core/ledger.js';
+import { profileFor, type ModelProfile } from '../core/model-profiles.js';
 
 /** One exchange, as the ledger writes it. */
 export type LedgerEntry = Exchange;
@@ -21,6 +22,46 @@ export interface LedgerOptions {
   readonly port?: number;
   readonly host?: string;
   readonly now?: () => Date;
+  /** A profile named outright for every request (SYMPHONY_MODEL_PROFILE), as the provider has it. */
+  readonly modelProfile?: string;
+  /** The profiles to resolve from (default: the built-in ones). */
+  readonly profiles?: readonly ModelProfile[];
+}
+
+interface Shaped {
+  /** The body to send on: the request with the profile's sampling where it set none. */
+  readonly body: Buffer;
+  readonly profile?: string;
+  readonly applied?: Record<string, number>;
+}
+
+/**
+ * The request as the model's profile wants it: its sampling added where the request set none
+ * (a value the request sets is kept). A body that is not a JSON object passes as it is.
+ */
+function shape(body: Buffer, opts: LedgerOptions): Shaped {
+  let request: Record<string, unknown>;
+  try {
+    request = JSON.parse(body.toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return { body };
+  }
+  if (!request || typeof request !== 'object' || typeof request.model !== 'string') return { body };
+  const { profile, tag } = profileFor(
+    {
+      model: request.model,
+      local: true,
+      ...(opts.modelProfile ? { forced: opts.modelProfile } : {}),
+    },
+    opts.profiles,
+  );
+  const applied = Object.fromEntries(
+    Object.entries(profile.sampling ?? {}).filter(
+      ([k, v]) => v !== undefined && request[k] === undefined,
+    ),
+  ) as Record<string, number>;
+  if (Object.keys(applied).length === 0) return { body, profile: tag };
+  return { body: Buffer.from(JSON.stringify({ ...request, ...applied })), profile: tag, applied };
 }
 
 export interface RunningLedger {
@@ -102,12 +143,15 @@ export async function startLedger(opts: LedgerOptions): Promise<RunningLedger> {
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const started = now();
     const id = ++next;
-    const body = await readAll(req);
+    const shaped = shape(await readAll(req), opts);
+    const body = shaped.body;
     const base = {
       id,
       at: started.toISOString(),
       method: req.method ?? 'GET',
       path: req.url ?? '/',
+      ...(shaped.profile ? { profile: shaped.profile } : {}),
+      ...(shaped.applied ? { applied: shaped.applied } : {}),
     };
     try {
       const answer = await fetch(`${upstream}${base.path}`, {

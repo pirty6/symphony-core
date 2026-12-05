@@ -17,9 +17,13 @@ const root = mkdtempSync(join(tmpdir(), 'symphony-ledger-'));
 const dir = join(root, 'ledger');
 let model: Server;
 let ledger: RunningLedger;
+let received: Record<string, unknown> = {};
 
 beforeAll(async () => {
-  model = createServer((req, res) => {
+  model = createServer(async (req, res) => {
+    const parts: Buffer[] = [];
+    for await (const part of req) parts.push(part as Buffer);
+    received = JSON.parse(Buffer.concat(parts).toString('utf8') || '{}') as Record<string, unknown>;
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(STREAMED);
   });
@@ -38,7 +42,7 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const ask = () =>
+const ask = (sampling: Record<string, number> = {}) =>
   fetch(`${ledger.url}/chat/completions`, {
     method: 'POST',
     headers: { authorization: 'Bearer secret-key', 'content-type': 'application/json' },
@@ -47,8 +51,11 @@ const ask = () =>
       messages: [{ role: 'user', content: 'make this faster' }],
       tools: [{ type: 'function', function: { name: 'edit_file', parameters: {} } }],
       stream: true,
+      ...sampling,
     }),
   });
+
+const lastExchange = () => JSON.parse(ledgerText().trim().split('\n').at(-1)!);
 
 const ledgerText = () =>
   readdirSync(dir)
@@ -76,6 +83,21 @@ describe('model ledger', () => {
   it('never writes the API key', async () => {
     await (await ask()).text();
     expect(ledgerText()).not.toContain('secret-key');
+  });
+
+  it("sends the model profile's sampling where the request set none", async () => {
+    await (await ask()).text();
+    expect(received).toMatchObject({ temperature: 0.6, top_p: 0.95, top_k: 20 });
+  });
+
+  it('keeps the sampling the request set itself', async () => {
+    await (await ask({ temperature: 0.2 })).text();
+    expect(received.temperature).toBe(0.2);
+  });
+
+  it('records the profile and only the sampling the ledger added', async () => {
+    await (await ask({ temperature: 0.2 })).text();
+    expect(lastExchange()).toMatchObject({ profile: 'qwen3', applied: { top_p: 0.95, top_k: 20 } });
   });
 
   it('records a model server that does not answer, and says so', async () => {

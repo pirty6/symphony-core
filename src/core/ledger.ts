@@ -106,6 +106,10 @@ export interface Exchange {
   readonly path: string;
   readonly status: number;
   readonly model?: string;
+  /** The model profile the ledger resolved for the request, e.g. "qwen3". */
+  readonly profile?: string;
+  /** The sampling the ledger added from that profile (only what the request did not set). */
+  readonly applied?: Readonly<Record<string, number>>;
   readonly messages?: readonly { readonly role?: string; readonly content?: unknown }[];
   readonly tools?: readonly string[];
   readonly answer?: LedgerAnswer;
@@ -130,9 +134,13 @@ export function describeExchange(x: Exchange, full = false): string {
   const tokens = x.answer?.usage
     ? ` · ${String(x.answer.usage.prompt_tokens ?? '?')} in / ${String(x.answer.usage.completion_tokens ?? '?')} out`
     : '';
+  const profile = x.profile ? ` · profile ${x.profile}` : '';
   const lines = [
-    `#${x.id} ${x.at} · ${x.method} ${x.path} · ${x.status} · ${x.ms} ms${x.model ? ` · ${x.model}` : ''}${tokens}`,
+    `#${x.id} ${x.at} · ${x.method} ${x.path} · ${x.status} · ${x.ms} ms${x.model ? ` · ${x.model}` : ''}${profile}${tokens}`,
   ];
+  const applied = Object.entries(x.applied ?? {});
+  if (applied.length > 0)
+    lines.push(`  applied by the ledger: ${applied.map(([k, v]) => `${k} ${v}`).join(', ')}`);
   const messages = x.messages ?? [];
   const shown = full ? messages : messages.slice(-1);
   if (messages.length > shown.length) lines.push(`  sent ${messages.length} messages; the last:`);

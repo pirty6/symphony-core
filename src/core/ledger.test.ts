@@ -88,4 +88,22 @@ describe('describeExchange', () => {
       ].join('\n'),
     );
   });
+
+  it('names the profile and the sampling the ledger added', () => {
+    const text = describeExchange({
+      id: 4,
+      at: '2026-12-05T01:00:00.000Z',
+      ms: 90,
+      method: 'POST',
+      path: '/v1/chat/completions',
+      status: 200,
+      model: 'Qwen/Qwen3-32B',
+      profile: 'qwen3:brief',
+      applied: { temperature: 0.6, top_k: 20 },
+    });
+    expect(text.split('\n').slice(0, 2)).toEqual([
+      '#4 2026-12-05T01:00:00.000Z · POST /v1/chat/completions · 200 · 90 ms · Qwen/Qwen3-32B · profile qwen3:brief',
+      '  applied by the ledger: temperature 0.6, top_k 20',
+    ]);
+  });
 });
