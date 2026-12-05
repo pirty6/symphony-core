@@ -63,6 +63,8 @@ export interface ModelProfile {
   readonly sampling?: Sampling;
   /** What a healthy server for this model needs, with why (shown at run start, not enforced). */
   readonly server?: readonly string[];
+  /** Where a profile loaded from data came from, e.g. "symphony-model-profiles@abc1234". */
+  readonly source?: string;
 }
 
 /** Copilot-hosted models (GPT, Claude…): the run's own settings, as Symphony has always played them. */
@@ -111,6 +113,12 @@ export const QWEN3_PROFILE: ModelProfile = {
 };
 
 export const PROFILES: readonly ModelProfile[] = [DEFAULT_PROFILE, LOCAL_PROFILE, QWEN3_PROFILE];
+
+/** Profiles loaded from data come first: one of the same name or for the same model wins. */
+export const profilesWith = (loaded: readonly ModelProfile[]): readonly ModelProfile[] => [
+  ...loaded,
+  ...PROFILES,
+];
 
 export interface ProfileChoice {
   /** The model a session plays on. */
