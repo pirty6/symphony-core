@@ -46,11 +46,50 @@ const onHost = (host: RemoteHost, script: string): string =>
     : `gh codespace ssh -c ${shellQuote(host.name)} -- ${shellQuote(script)}`;
 
 /**
+ * How a benchmark is kept apart from the host's other work.
+ * - pinned: one benchmark at a time on the host, on its last physical core with that core's
+ *   twin threads left idle, without address randomization where the host allows it.
+ * - reserved: pinned, and while each run plays (sudo, then restored however it ends) every
+ *   other process is moved off that core and CPU boost is off, for steady clocks.
+ */
+export type Isolation = 'pinned' | 'reserved';
+
+/** The benchmark's core: the last physical one; `twins` are all its threads ("7,15"). */
+const PICK_CORE = `last=$(($(nproc) - 1)); twins=$(cat /sys/devices/system/cpu/cpu$last/topology/thread_siblings_list 2>/dev/null || echo $last); core=\${twins%%[,-]*}`;
+
+const BOOST = '/sys/devices/system/cpu/cpufreq/boost';
+
+/** What the host says about itself with each result: the numbers depend on it. */
+const DESCRIBE_HOST = `${PICK_CORE}; echo "$(nproc) cores, load $(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo ?), governor $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo ?), boost $(cat ${BOOST} 2>/dev/null || echo ?), bench core $core (twins $twins)"`;
+
+/** One benchmark at a time on the host, across every session that plays there. */
+const LOCK = 'mkdir -p symphony-bench && exec 9>symphony-bench/.lock && flock 9';
+
+/** Pin to the core; turn off address randomization only where the host allows it. */
+const PIN = `pin=""; taskset -c "$core" true 2>/dev/null && pin="taskset -c $core"; norand=""; setarch "$(uname -m)" -R true 2>/dev/null && norand="setarch $(uname -m) -R"`;
+
+/**
+ * Move the host's own work (system services, the desktop session) off the twins and turn
+ * boost off; restore both on any exit, a dropped connection included. `--runtime` settings
+ * also end at the next reboot.
+ */
+const RESERVE = [
+  `others=$(seq 0 $last | grep -vxF "$(echo "$twins" | tr , '\\n' | awk -F- '{ e = NF > 1 ? $2 : $1; for (c = $1; c <= e; c++) print c }')" | paste -s -d , -)`,
+  `units="system.slice init.scope user@$(id -u).service"`,
+  `allow() { for u in $units; do sudo -n systemctl set-property --runtime "$u" "AllowedCPUs=$1" || return 1; done; }`,
+  `boost=$(cat ${BOOST} 2>/dev/null)`,
+  `restore() { allow "" || echo "symphony: could not give core $core back to the host" >&2; [ -z "$boost" ] || echo "$boost" | sudo -n tee ${BOOST} >/dev/null || echo "symphony: could not restore boost" >&2; }`,
+  `trap restore EXIT; trap 'exit 129' HUP INT TERM`,
+  `allow "$others" || { echo "symphony: reserving core $core needs passwordless sudo and systemd" >&2; exit 1; }`,
+  `[ -z "$boost" ] || echo 0 | sudo -n tee ${BOOST} >/dev/null`,
+].join('; ');
+
+/**
  * Copy the workspace as it is now (tracked and new files, not ignored ones) into a fresh
- * folder on the host; prints its core count and load, as the last line.
+ * folder on the host; prints how the host is set up (cores, load, clocks), as the last line.
  */
 export function syncCommand(host: RemoteHost, dir: string): string {
-  const unpack = `rm -rf ${shellQuote(dir)} && mkdir -p ${shellQuote(dir)} && tar -xf - -C ${shellQuote(dir)} 2>/dev/null; echo "$(nproc) cores, load $(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo ?)"`;
+  const unpack = `rm -rf ${shellQuote(dir)} && mkdir -p ${shellQuote(dir)} && tar -xf - -C ${shellQuote(dir)} 2>/dev/null; ${DESCRIBE_HOST}`;
   return `git ls-files -z -co --exclude-standard | COPYFILE_DISABLE=1 tar --null -T - -cf - | ${onHost(host, unpack)}`;
 }
 
@@ -94,13 +133,29 @@ export function noPushEnv(): string {
   ].join(' ');
 }
 
+/** One run of the benchmark on a host. */
+export interface RemoteRun {
+  readonly command: string;
+  readonly isolation: Isolation;
+  /**
+   * Also enforced on the host: a dropped connection sends no hang-up there, so without it a
+   * run that never ends would keep the core reserved.
+   */
+  readonly timeoutMs: number;
+}
+
+/** Seconds a stopped run gets to end before it is killed. */
+const KILL_AFTER_S = 5;
+
 /**
- * Run `command` in the copied workspace (not a git repository), timed on the host,
- * keeping its exit code, with nothing that could push (noPushEnv).
+ * Run the command in the copied workspace (not a git repository), kept apart as `isolation`
+ * says, timed on the host, keeping its exit code, with nothing that could push (noPushEnv).
  */
-export function runCommandOn(host: RemoteHost, dir: string, command: string): string {
-  const timed = `cd ${shellQuote(dir)} && start=$(date +%s%N); ${noPushEnv()} sh -c ${shellQuote(command)}; status=$?; end=$(date +%s%N); echo; echo ${ELAPSED_MARK}$((end - start)); exit $status`;
-  return onHost(host, timed);
+export function runCommandOn(host: RemoteHost, dir: string, run: RemoteRun): string {
+  const setUp = [LOCK, PICK_CORE, PIN, ...(run.isolation === 'reserved' ? [RESERVE] : [])];
+  const limit = `timeout -k ${KILL_AFTER_S} ${Math.ceil(run.timeoutMs / 1000)}`;
+  const timed = `cd ${shellQuote(dir)} || exit 1; start=$(date +%s%N); ${noPushEnv()} $pin $norand ${limit} sh -c ${shellQuote(run.command)}; status=$?; end=$(date +%s%N); echo; echo ${ELAPSED_MARK}$((end - start)); exit $status`;
+  return onHost(host, [...setUp, timed].join('; '));
 }
 
 /** The run's own output and its remote wall-clock time; no time if the mark is missing. */

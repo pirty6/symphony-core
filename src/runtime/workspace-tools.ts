@@ -16,6 +16,7 @@ import {
   remoteElapsed,
   runCommandOn,
   syncCommand,
+  type Isolation,
   type RemoteHost,
 } from './bench-host.js';
 import { execFile, spawn } from 'node:child_process';
@@ -215,6 +216,8 @@ type BenchPlan = {
   readonly timeoutMs: number;
   /** Another machine to play it on (`ssh:<host>`, `codespace:<name>`); empty plays it here. */
   readonly host: string;
+  /** How a run on another machine is kept apart from that machine's other work. */
+  readonly isolation: Isolation;
 };
 
 const runCount = (value: unknown, fallback: number, min: number): number =>
@@ -230,6 +233,7 @@ function benchPlan(args: Readonly<Record<string, unknown>>): BenchPlan {
     warmup: runCount(args.warmup, BENCH_WARMUP, 0),
     timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : BENCH_TIMEOUT_MS,
     host: typeof args.host === 'string' ? args.host.trim() : '',
+    isolation: args.reserveCore === true ? 'reserved' : 'pinned',
   };
 }
 
@@ -269,6 +273,11 @@ const localHost = (plan: BenchPlan, ctx: ToolContext): BenchHost => ({
   play: () => execute(plan.command, ctx, plan.timeoutMs),
 });
 
+const ISOLATION_LABEL: Readonly<Record<Isolation, string>> = {
+  pinned: 'pinned to that core alone',
+  reserved: 'that core reserved and boost off while measuring',
+};
+
 /** The host with the workspace copied in as it is now, or why it could not be. */
 async function remoteHost(
   host: RemoteHost,
@@ -280,9 +289,9 @@ async function remoteHost(
   if (sync.failure)
     return `copying the workspace to ${describeHost(host)}: ${sync.failure}\n${normalizeOutput(sync.raw)}`.trim();
   return {
-    label: `${describeHost(host)}: ${sync.raw.trim().split('\n').at(-1)!.trim()}`,
+    label: `${describeHost(host)}: ${sync.raw.trim().split('\n').at(-1)!.trim()}, ${ISOLATION_LABEL[plan.isolation]}`,
     play: async () => {
-      const run = await execute(runCommandOn(host, dir, plan.command), ctx, plan.timeoutMs);
+      const run = await execute(runCommandOn(host, dir, plan), ctx, plan.timeoutMs);
       const timed = remoteElapsed(run.raw);
       if (timed.elapsedMs === undefined)
         return {
@@ -597,7 +606,7 @@ export function workspaceTools(): ToolSpec[] {
     {
       name: 'bench.run',
       description:
-        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, the runs are timed there): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
+        'Play a benchmark command in the workspace, or on the `host` named (ssh:<host> or codespace:<name>: the workspace is copied in, each run is pinned to a core of its own and timed there; `reserveCore` also moves the other work of the host off that core and turns boost off while measuring, with sudo, restored after): warm-up runs, then `runs` measured runs, each measuring the number the `metric` regex finds in its output (or its wall-clock ms). { passed, value (the median), values, spread ((q3 - q1) / median: the middle half of the runs), output, command }.',
       outputs: ['passed', 'value', 'values', 'spread', 'output', 'command'],
       run: runBenchmark,
     },

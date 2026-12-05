@@ -1,8 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { remoteDir, shellQuote } from './bench-host.js';
 import { workspaceTools } from './workspace-tools.js';
 
@@ -13,6 +21,15 @@ const root = mkdtempSync(join(tmpdir(), 'symphony-bench-host-'));
 const remote = join(root, 'remote');
 const bin = join(root, 'bin');
 const remoteBin = join(root, 'remote-bin');
+/** What the remote sudo was asked to do, one call per line. */
+const sudoLog = join(root, 'sudo.log');
+/** The core taskset pinned the last run to. */
+const pinnedTo = join(root, 'pinned');
+/** The seconds the host's own time limit was given for the last run. */
+const limitedTo = join(root, 'limit');
+
+/** The sudo calls of the last benchmark, in order. */
+const sudoCalls = () => readFileSync(sudoLog, 'utf8').trim().split('\n');
 
 function script(path: string, body: string): void {
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
@@ -41,13 +58,38 @@ cd "${remote}" && PATH="${remoteBin}:$PATH" exec sh -c "$7"`,
     `n=$(cat "${root}/clock" 2>/dev/null || echo 0); echo $((n + 1)) > "${root}/clock"; echo "\${n}000000000"`,
   );
   script(join(remoteBin, 'nproc'), 'echo 4');
+  // Linux's tools: taskset says which core it pinned to, the others just run what follows.
+  script(join(remoteBin, 'taskset'), `echo "$2" > "${pinnedTo}"; shift 2; exec "$@"`);
+  script(join(remoteBin, 'setarch'), 'shift 2; exec "$@"');
+  script(join(remoteBin, 'flock'), 'exit 0');
+  // `timeout -k 5 SECONDS command…`
+  script(join(remoteBin, 'timeout'), `echo "$3" > "${limitedTo}"; shift 3; exec "$@"`);
+  // Passwordless sudo, unless the test takes it away.
+  script(
+    join(remoteBin, 'sudo'),
+    `[ -n "$FAKE_NO_SUDO" ] && exit 1
+echo "$*" >> "${sudoLog}"; [ "$2" = tee ] && cat > /dev/null; exit 0`,
+  );
+});
+
+beforeEach(() => {
   vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
 });
 
-afterAll(() => {
+afterEach(() => {
   vi.unstubAllEnvs();
+  rmSync(sudoLog, { force: true });
+});
+
+afterAll(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
+
+/**
+ * Each benchmark spawns git, tar and several shells: 0.2-1.7 s alone, over 5 s when the
+ * whole suite loads the machine (as for the tests.run reuse tests).
+ */
+const SPAWNS = { timeout: 30_000 };
 
 let n = 0;
 function workspace(files: Record<string, string>): string {
@@ -67,7 +109,7 @@ describe('shellQuote', () => {
   });
 });
 
-describe('bench.run on a codespace', () => {
+describe('bench.run on a codespace', SPAWNS, () => {
   it('plays the copied workspace there and reads the metric it prints', async () => {
     const d = workspace({ 'bench.sh': "echo 'frame: 12.5 ms'" });
     const r = await bench.run(
@@ -75,7 +117,9 @@ describe('bench.run on a codespace', () => {
       ctx(d),
     );
     expect(r).toMatchObject({ passed: true, value: 12.5, values: [12.5, 12.5, 12.5] });
-    expect(r.output).toMatch(/^3 runs on codespace vm: 4 cores, load [\d.?]+: median 12.5/);
+    expect(r.output).toMatch(
+      /^3 runs on codespace vm: 4 cores, .* pinned to that core alone: median 12.5/,
+    );
   });
 
   it('times each run on the codespace, not over ssh', async () => {
@@ -153,7 +197,7 @@ echo 'frame: 1 ms'`,
   });
 });
 
-describe('bench.run on a machine on the local network', () => {
+describe('bench.run on a machine on the local network', SPAWNS, () => {
   it('plays the copied workspace there over ssh', async () => {
     const d = workspace({ 'bench.sh': "echo 'frame: 9.5 ms'" });
     const r = await bench.run(
@@ -203,5 +247,58 @@ echo 'frame: 1 ms'`,
   it('names the host forms it knows', async () => {
     const r = await bench.run({ command: 'true', host: 'tenstorrent' }, ctx(workspace({})));
     expect(r.output).toMatch(/^benchHost must be ssh:<host> or codespace:<name>/);
+  });
+});
+
+describe('bench.run kept apart from other work on the host', SPAWNS, () => {
+  const play = (args: Record<string, unknown>) =>
+    bench.run({ runs: 1, warmup: 0, host: 'ssh:tenstorrent', ...args }, ctx(workspace({})));
+
+  it('pins every run to the last physical core', async () => {
+    await play({ command: 'true' });
+    expect(readFileSync(pinnedTo, 'utf8').trim()).toBe('3');
+  });
+
+  it('changes nothing on the host unless asked to reserve the core', async () => {
+    await play({ command: 'true' });
+    expect(existsSync(sudoLog)).toBe(false);
+  });
+
+  it('moves everything else off the core while the run plays, then gives it back', async () => {
+    await play({ command: 'true', reserveCore: true });
+    expect(sudoCalls()).toEqual([
+      expect.stringMatching(/set-property --runtime system.slice AllowedCPUs=0,1,2$/),
+      expect.stringMatching(/set-property --runtime init.scope AllowedCPUs=0,1,2$/),
+      expect.stringMatching(/set-property --runtime user@\d+.service AllowedCPUs=0,1,2$/),
+      expect.stringMatching(/set-property --runtime system.slice AllowedCPUs=$/),
+      expect.stringMatching(/set-property --runtime init.scope AllowedCPUs=$/),
+      expect.stringMatching(/set-property --runtime user@\d+.service AllowedCPUs=$/),
+    ]);
+  });
+
+  it('gives the core back when the run fails', async () => {
+    await play({ command: 'exit 3', reserveCore: true });
+    expect(sudoCalls().at(-1)).toMatch(/AllowedCPUs=$/);
+  });
+
+  it('does not measure when the core cannot be reserved', async () => {
+    vi.stubEnv('FAKE_NO_SUDO', '1');
+    const r = await play({ command: 'true', reserveCore: true });
+    expect(r).toMatchObject({
+      passed: false,
+      output: expect.stringMatching(/reserving core 3 needs passwordless sudo/),
+    });
+  });
+
+  // A dropped connection sends the host no hang-up: without its own limit, a run that never
+  // ended would keep the core reserved (seen on the Tenstorrent machine).
+  it('limits each run on the host itself, so a lost connection cannot keep the core', async () => {
+    await play({ command: 'true', reserveCore: true, timeoutMs: 30_000 });
+    expect(readFileSync(limitedTo, 'utf8').trim()).toBe('30');
+  });
+
+  it('says how the run was kept apart with the result', async () => {
+    const r = await play({ command: 'true', reserveCore: true });
+    expect(r.output).toMatch(/bench core 3 \(twins 3\), that core reserved and boost off/);
   });
 });

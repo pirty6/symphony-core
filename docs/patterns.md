@@ -544,7 +544,13 @@ are still the oracle for behaviour.
    reached with your key and never a password prompt) or `codespace:<name>`. Only you can set it,
    because it copies your code to that machine. The workspace is copied there before each
    measurement, every run is timed on that machine, and the result names it with its cores and
-   load. That machine only measures: the copy has no `.git`, and the benchmark runs with no GitHub
+   load. There, every run is pinned to the last physical core with its twin threads left idle,
+   one benchmark at a time across sessions, without address randomization where the machine
+   allows it. With `benchReserveCore` (passwordless sudo on that machine), each run also moves
+   the machine's services and desktop session off that core and turns CPU boost off. Both are
+   restored when the run ends, however it ends. Each run's time limit is also enforced on that
+   machine, because a dropped connection sends it no hang-up signal; `--runtime` settings also
+   end at reboot. That machine only measures: the copy has no `.git`, and the benchmark runs with no GitHub
    credentials (tokens, ssh agent, `gh` login, a codespace's credential helper) and with every
    `git push` rewritten to a URL that cannot be reached.
    **👤 Approve** the benchmark and its metric. Its files are then locked: an edit that touches them is not measured.

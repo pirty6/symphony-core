@@ -189,6 +189,12 @@ export const optimize: Pattern = {
           "Another machine to play the benchmark on, away from this one's load: ssh:<host> (e.g. a machine on your network) or codespace:<name>. Empty: here. Your code is copied to it",
       },
       {
+        name: 'benchReserveCore',
+        type: 'boolean',
+        description:
+          "With benchHost: while each run plays, move the host's other work off the benchmark's core and turn CPU boost off (needs passwordless sudo there; restored after every run)",
+      },
+      {
         name: 'benchTimeoutMs',
         type: 'number',
         initial: 120_000,
@@ -428,6 +434,7 @@ export const optimize: Pattern = {
         runs: 'benchRuns',
         timeoutMs: 'benchTimeoutMs',
         host: 'benchHost',
+        reserveCore: 'benchReserveCore',
       },
       output: {
         passed: 'benchPassed',
@@ -671,6 +678,7 @@ export const optimize: Pattern = {
         runs: 'benchRuns',
         timeoutMs: 'benchTimeoutMs',
         host: 'benchHost',
+        reserveCore: 'benchReserveCore',
       },
       output: {
         passed: 'benchPassed',
