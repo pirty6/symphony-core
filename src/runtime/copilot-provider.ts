@@ -1439,6 +1439,7 @@ export class CopilotProvider implements Provider {
         provider: this.name,
         ...(model ? { model } : {}),
         profile: tag,
+        ...(profile.source ? { profileSource: profile.source } : {}),
         prompt: shaped,
         output: out.output,
         toolCalls: out.toolCalls,

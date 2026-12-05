@@ -13,6 +13,7 @@ import { basename, join } from 'node:path';
 import { describeExchange, type Exchange } from './core/ledger.js';
 import { answersIn, describeScoreboard, scoreboard, type Answer } from './core/scoreboard.js';
 import { loadRun } from './runtime/store.js';
+import { envConfig } from './runtime/factory.js';
 import { startLedger } from './runtime/model-ledger.js';
 
 const DIR = join(homedir(), '.symphony', 'model-ledger');
@@ -30,11 +31,13 @@ async function serve(args: readonly string[]): Promise<void> {
     throw new Error('set SYMPHONY_MODEL_UPSTREAM (e.g. http://198.168.20.25:8000) or --upstream');
   const port = Number(option(args, '--port') ?? DEFAULT_PORT);
   const modelProfile = process.env.SYMPHONY_MODEL_PROFILE?.trim();
+  const profiles = envConfig(process.env).profiles;
   const ledger = await startLedger({
     upstream,
     dir: DIR,
     port,
     ...(modelProfile ? { modelProfile } : {}),
+    ...(profiles ? { profiles } : {}),
   });
   console.log(`model ledger: ${ledger.url} -> ${upstream}`);
   console.log(`set SYMPHONY_MODEL_URL=${ledger.url}; exchanges go to ${DIR}`);

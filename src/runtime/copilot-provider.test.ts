@@ -1190,6 +1190,14 @@ describe('CopilotProvider', () => {
       expect(res.transcript.profile).toBe('brief');
     });
 
+    it('records the commit a profile loaded from data was read at', async () => {
+      const { res } = await playWith({
+        ...briefProfile,
+        source: 'symphony-model-profiles@abc1234',
+      });
+      expect(res.transcript.profileSource).toBe('symphony-model-profiles@abc1234');
+    });
+
     it('sends the step alone for a profile without the SDK preamble', async () => {
       const own: ModelProfile = {
         name: 'terse',

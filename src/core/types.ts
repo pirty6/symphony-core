@@ -425,6 +425,8 @@ export interface AiTranscript {
   readonly model?: string;
   /** The model profile the step was delivered with, e.g. "qwen3" or "qwen3:brief" for a trial. */
   readonly profile?: string;
+  /** Where that profile came from when loaded from data, e.g. "symphony-model-profiles@abc1234". */
+  readonly profileSource?: string;
   readonly prompt: string;
   readonly output: string;
   readonly toolCalls: readonly ToolCallRecord[];

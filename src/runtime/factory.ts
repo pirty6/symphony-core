@@ -8,6 +8,8 @@ import { CopilotProvider, DEFAULT_TIERS, parseTiers, type Tier } from './copilot
 import type { Provider } from './provider.js';
 import { ScriptedProvider } from './scripted-provider.js';
 import { signInsOff } from './signins.js';
+import { profilesWith, type ModelProfile } from '../core/model-profiles.js';
+import { loadProfiles } from './profile-store.js';
 
 /**
  * Who plays the AI steps: the offline demo's canned answers, GitHub Copilot (this machine's
@@ -36,6 +38,8 @@ export interface ProviderConfig {
   readonly endOnSubmit?: boolean;
   /** A model profile named outright for every step (SYMPHONY_MODEL_PROFILE). */
   readonly modelProfile?: string;
+  /** Profiles loaded from data (SYMPHONY_PROFILES_DIR), ahead of the built-in ones. */
+  readonly profiles?: readonly ModelProfile[];
   readonly effortCaps?: boolean;
   readonly leanTools?: boolean;
   readonly toolOutputBytes?: number;
@@ -89,6 +93,7 @@ export function makeProvider(cfg: ProviderConfig): Provider {
       ...(cfg.nodeModels ? { nodeModels: cfg.nodeModels } : {}),
       ...(cfg.deltaRepair ? { deltaRepair: true } : {}),
       ...(cfg.modelProfile ? { modelProfile: cfg.modelProfile } : {}),
+      ...(cfg.profiles ? { profiles: cfg.profiles } : {}),
       ...(cfg.headerInSystem ? { headerInSystem: true } : {}),
       ...(cfg.endOnSubmit ? { endOnSubmit: true } : {}),
       ...(cfg.effortCaps === false ? { effortCaps: false } : {}),
@@ -108,6 +113,18 @@ export function makeProvider(cfg: ProviderConfig): Provider {
   });
 }
 
+/**
+ * Profiles from a checkout of a profiles repo (SYMPHONY_PROFILES_DIR), ahead of the built-in
+ * ones. A file that does not check is left out and named on stderr (stdout may be a protocol).
+ */
+function profilesFrom(env: NodeJS.ProcessEnv): readonly ModelProfile[] | undefined {
+  const dir = env.SYMPHONY_PROFILES_DIR?.trim();
+  if (!dir) return undefined;
+  const { profiles, source, problems } = loadProfiles(dir);
+  problems.forEach((p) => console.warn(`model profiles (${source}): ${p}`));
+  return profilesWith(profiles);
+}
+
 /** Env vars: COPILOT_MODEL / MODEL, GITHUB_TOKEN / TOKEN (optional: the SDK also uses your logged-in user). */
 /** Where a GitHub token for Copilot may be set, most specific first. */
 export const TOKEN_VARS = ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'TOKEN'] as const;
@@ -123,6 +140,7 @@ export function envConfig(env: NodeJS.ProcessEnv): {
   headerInSystem?: boolean;
   endOnSubmit?: boolean;
   modelProfile?: string;
+  profiles?: readonly ModelProfile[];
   effortCaps?: boolean;
   leanTools?: boolean;
   toolOutputBytes?: number;
@@ -137,7 +155,9 @@ export function envConfig(env: NodeJS.ProcessEnv): {
     ? parseNodeModels(env.SYMPHONY_NODE_MODELS)
     : undefined;
   const localModel = localModelFrom(env);
+  const profiles = profilesFrom(env);
   return {
+    ...(profiles ? { profiles } : {}),
     ...(model ? { model } : {}),
     ...(token && source ? { gitHubToken: token, gitHubTokenSource: source } : {}),
     ...(localModel ? { localModel } : {}),
