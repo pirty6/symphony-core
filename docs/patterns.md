@@ -156,6 +156,7 @@ flowchart TD
   n_pillarsKnown{"Known pillars?"}
   n_unknownPillars["Name the unknown pillars"]
   n_resolveScope[/"🔧 Resolve located paths"/]
+  n_capPages["Keep the first pages"]
   n_multiPart{"Several parts?"}
   n_answerParts["🤖 Answer each part ×N"]
   n_answer["🤖 Write answer"]
@@ -189,6 +190,8 @@ flowchart TD
   n_hypothesesPhase --> n_listPhase
   n_listPhase --> n_resolveScope
   n_resolveScope -.-> n_listPhase
+  n_listPhase --> n_capPages
+  n_capPages -.-> n_listPhase
   n_listPhase --> n_triagePhase
   n_triagePhase --> n_deepPhase
   n_deepPhase --> n_gapPhase
