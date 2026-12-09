@@ -6,6 +6,7 @@ import {
   interval,
   isTestPath,
   issueOf,
+  judgeTestRuns,
   predictionOf,
   sampleOf,
   testCommandFor,
@@ -79,7 +80,7 @@ describe('testCommandFor', () => {
 
   it('runs pytest for other repositories', () => {
     expect(testCommandFor('astropy/astropy', ['astropy/io/tests/test_x.py'])).toBe(
-      "pytest --no-header -rA --tb=short -p no:cacheprovider 'astropy/io/tests/test_x.py'",
+      "pytest -rA 'astropy/io/tests/test_x.py'",
     );
   });
 
@@ -144,5 +145,20 @@ describe('containerScript', () => {
 
   it('applies nothing when there are no changes', () => {
     expect(containerScript('pytest x', false)).not.toContain('git apply');
+  });
+});
+
+describe('judgeTestRuns', () => {
+  it('leaves out a failure the unchanged code has too', () => {
+    const judged = judgeTestRuns({ old: 'FAILED', a: 'PASSED' }, { old: 'FAILED', a: 'PASSED' });
+    expect([judged.newFailures, judged.preexisting]).toEqual([[], ['old']]);
+  });
+
+  it('counts a test the change breaks', () => {
+    expect(judgeTestRuns({ a: 'PASSED' }, { a: 'FAILED' }).newFailures).toEqual(['a']);
+  });
+
+  it('counts a new test that fails: a reproducing test still failing is no fix', () => {
+    expect(judgeTestRuns({}, { repro: 'ERROR' }).newFailures).toEqual(['repro']);
   });
 });

@@ -70,7 +70,8 @@ export function testCommandFor(repo: string, files: readonly string[]): string {
     return `./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 ${files.map(djangoLabel).join(' ')}`;
   if (repo === 'sympy/sympy')
     return `PYTHONWARNINGS=ignore::UserWarning bin/test -C --verbose ${quoted.join(' ')}`;
-  return `pytest --no-header -rA --tb=short -p no:cacheprovider ${quoted.join(' ')}`;
+  // As the official harness: old pytest versions (pytest's own repository) know no newer flags.
+  return `pytest -rA ${quoted.join(' ')}`;
 }
 
 /** Test files a diff adds or changes: what a step's test run runs. */
@@ -84,6 +85,36 @@ export const testFilesIn = (diff: string): string[] =>
 export function containerScript(command: string, hasChanges: boolean): string {
   const apply = hasChanges ? 'git apply --whitespace=nowarn - && ' : '';
   return `cd /testbed && ${apply}source /opt/miniconda3/bin/activate testbed && ${command}`;
+}
+
+/** Per test, its status in one run, as the official log parsers name it (PASSED, FAILED…). */
+export type TestStatuses = Readonly<Record<string, string>>;
+
+const BROKEN = new Set(['FAILED', 'ERROR']);
+
+export interface TestJudgement {
+  /** Tests the run with the changes reported. */
+  readonly ran: number;
+  /** Failing with the changes, and not failing without them (new tests included): these count. */
+  readonly newFailures: readonly string[];
+  /** Failing with and without the changes: the environment's, not the change's. */
+  readonly preexisting: readonly string[];
+}
+
+/**
+ * A step's test run, judged as the official grader would: a failure counts only when it is not
+ * already there in the unchanged code. Old environments fail some tests whatever the change.
+ */
+export function judgeTestRuns(base: TestStatuses, mine: TestStatuses): TestJudgement {
+  const failing = Object.keys(mine)
+    .filter((t) => BROKEN.has(mine[t]!))
+    .toSorted();
+  const already = (t: string) => base[t] !== undefined && BROKEN.has(base[t]!);
+  return {
+    ran: Object.keys(mine).length,
+    newFailures: failing.filter((t) => !already(t)),
+    preexisting: failing.filter(already),
+  };
 }
 
 /** A file a run left behind (a test database, an empty file), not a change to the code. */
