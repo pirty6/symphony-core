@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  containerScript,
   describeResults,
   imageOf,
   interval,
@@ -8,6 +9,7 @@ import {
   predictionOf,
   sampleOf,
   testCommandFor,
+  testFilesIn,
   type SweInstance,
 } from './swebench.js';
 
@@ -110,5 +112,25 @@ describe('describeResults', () => {
     expect(table.split('\n').at(-1)).toMatch(
       /^\| \*\*Symphony \+ Sonnet 5\*\* \| \*\*50%\*\* \(1\/2; 90% interval/,
     );
+  });
+});
+
+describe('testFilesIn', () => {
+  it('lists the test files a diff touches, not its source files', () => {
+    const diff =
+      'diff --git a/src/a.py b/src/a.py\n+x\ndiff --git a/tests/test_a.py b/tests/test_a.py\n+t\n';
+    expect(testFilesIn(diff)).toEqual(['tests/test_a.py']);
+  });
+});
+
+describe('containerScript', () => {
+  it('applies the changes from stdin before running the tests in the image environment', () => {
+    expect(containerScript('pytest x', true)).toBe(
+      'cd /testbed && git apply --whitespace=nowarn - && source /opt/miniconda3/bin/activate testbed && pytest x',
+    );
+  });
+
+  it('applies nothing when there are no changes', () => {
+    expect(containerScript('pytest x', false)).not.toContain('git apply');
   });
 });

@@ -73,6 +73,19 @@ export function testCommandFor(repo: string, files: readonly string[]): string {
   return `pytest --no-header -rA --tb=short -p no:cacheprovider ${quoted.join(' ')}`;
 }
 
+/** Test files a diff adds or changes: what a step's test run runs. */
+export const testFilesIn = (diff: string): string[] =>
+  [...diff.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]!).filter(isTestPath);
+
+/**
+ * What runs inside the instance's image: the workspace's changes applied to /testbed (none when
+ * there are none), then the test command in the image's own environment.
+ */
+export function containerScript(command: string, hasChanges: boolean): string {
+  const apply = hasChanges ? 'git apply --whitespace=nowarn - && ' : '';
+  return `cd /testbed && ${apply}source /opt/miniconda3/bin/activate testbed && ${command}`;
+}
+
 /** The submitted fix: the workspace's changes without the test files the AI wrote for itself. */
 export function predictionOf(diff: string): string {
   return diff
