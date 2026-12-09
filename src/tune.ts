@@ -29,7 +29,9 @@ import type { ServerCheck } from './core/server-checks.js';
 import type { PlayedRound } from './core/trial-outcome.js';
 import {
   dimensionsFor,
+  exactly,
   PILLAR_MEASURES,
+  serverNotesFor,
   scoreTrial,
   weigh,
   type Candidate,
@@ -56,8 +58,6 @@ const slug = (model: string): string =>
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '');
-
-const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 interface Target {
   readonly model: string;
@@ -116,13 +116,13 @@ function startOf(t: Target, checks: readonly ServerCheck[]): Candidate {
     : DEFAULT_PROFILE;
   const { source: _source, ...rest } = today;
   const needs = checks.flatMap((c) => (c.needs ? [c.needs] : []));
-  const server = [...new Set([...(rest.server ?? []), ...needs])];
+  const server = serverNotesFor(today, t.model, needs);
   return {
     label: `start (${today.name})`,
     profile: {
       ...rest,
       name: t.name,
-      matches: `^${escapeRegex(t.model)}$`,
+      matches: exactly(t.model),
       ...(t.local ? { local: true } : {}),
       ...(server.length > 0 ? { server } : {}),
     },

@@ -6,10 +6,12 @@ import {
   applyPatch,
   dimensionsFor,
   cannotMatch,
+  exactly,
   improves,
   noiseBetween,
   pooled,
   searchStep,
+  serverNotesFor,
   type Candidate,
   type Dimension,
   type Trial,
@@ -235,5 +237,21 @@ describe('searchStep', () => {
     expect(searchStep(START, [PREAMBLE], [trial(START, 2), trial(terse, 2)])).toEqual({
       best: trial(START, 2),
     });
+  });
+});
+
+describe('serverNotesFor', () => {
+  const qwen3 = { ...BASE, matches: '^Qwen/Qwen3', server: ['--tool-call-parser hermes'] };
+
+  it("does not give a newer model its family's server flags", () => {
+    expect(serverNotesFor(qwen3, 'Qwen/Qwen3.8-27B', [])).toEqual([]);
+  });
+
+  it('keeps the notes of a profile made for this very model, and adds what the checks found', () => {
+    const own = { ...qwen3, matches: exactly('Qwen/Qwen3.8-27B') };
+    expect(serverNotesFor(own, 'Qwen/Qwen3.8-27B', ['--max-model-len 32768'])).toEqual([
+      '--tool-call-parser hermes',
+      '--max-model-len 32768',
+    ]);
   });
 });

@@ -350,3 +350,22 @@ export function searchStep(
   }
   return { best: current };
 }
+
+const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The pattern that names exactly one model: a tuned profile is for that model alone. */
+export const exactly = (model: string): string => `^${escapeRegex(model)}$`;
+
+/**
+ * The server notes a tuned profile starts with: the profile's own when it was made for this very
+ * model, else none (a family profile's flags, e.g. a tool parser, need not fit a newer model),
+ * then what the server checks found missing.
+ */
+export function serverNotesFor(
+  start: ModelProfile,
+  model: string,
+  needs: readonly string[],
+): string[] {
+  const own = start.matches === exactly(model) ? (start.server ?? []) : [];
+  return [...new Set([...own, ...needs])];
+}
