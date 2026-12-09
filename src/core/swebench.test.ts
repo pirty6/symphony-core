@@ -96,6 +96,18 @@ describe('predictionOf', () => {
   });
 });
 
+describe('predictionOf, leftovers', () => {
+  it('leaves out the empty and binary files a test run left behind', () => {
+    const fix =
+      'diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-x\n+y\n';
+    const empty =
+      'diff --git a/default_1.sqlite3 b/default_1.sqlite3\nnew file mode 100644\nindex 0000000000..e69de29bb2\n';
+    const binary =
+      'diff --git a/db.sqlite3 b/db.sqlite3\nnew file mode 100644\nGIT binary patch\nliteral 8\n';
+    expect(predictionOf(fix + empty + binary)).toBe(fix);
+  });
+});
+
 describe('interval', () => {
   it('is wide for a small sample', () => {
     const [low, high] = interval(40, 50);

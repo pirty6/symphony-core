@@ -86,13 +86,20 @@ export function containerScript(command: string, hasChanges: boolean): string {
   return `cd /testbed && ${apply}source /opt/miniconda3/bin/activate testbed && ${command}`;
 }
 
-/** The submitted fix: the workspace's changes without the test files the AI wrote for itself. */
+/** A file a run left behind (a test database, an empty file), not a change to the code. */
+const isLeftover = (part: string): boolean =>
+  /^new file mode/m.test(part) && (/^GIT binary patch/m.test(part) || !/^\+(?!\+\+)/m.test(part));
+
+/**
+ * The submitted fix: the workspace's changes without the test files the AI wrote for itself and
+ * the files its runs left behind.
+ */
 export function predictionOf(diff: string): string {
   return diff
     .split(/^(?=diff --git )/m)
     .filter((part) => {
       const path = /^diff --git a\/(\S+)/.exec(part)?.[1];
-      return path !== undefined && !isTestPath(path);
+      return path !== undefined && !isTestPath(path) && !isLeftover(part);
     })
     .join('');
 }
