@@ -7,6 +7,7 @@
  *       grades the patches with the official harness on the benchmark host (SYMPHONY_SWE_HOST).
  *   npm run swebench -- report --name sonnet5
  *       the table against the published scores, with what each issue cost.
+ * Grading pins swebench 4.x: 5.x expects a dataset with an `image` field this one does not have.
  * The AI sees each issue's report and discussion only; its test runs use swe-test, in the
  * instance's own image. Nothing is pushed: each checkout has no remote.
  */
@@ -162,8 +163,8 @@ function grade(args: readonly string[]): void {
   const predictions = readFileSync(join(runDir(name), 'predictions.jsonl'), 'utf8');
   ssh(`mkdir -p ${remote} && cat > ${remote}/predictions.jsonl`, predictions);
   const setup =
-    'test -x ~/swebench-venv/bin/python || (python3 -m venv ~/swebench-venv && ~/swebench-venv/bin/pip install -q swebench)';
-  const evaluate = `cd ${remote} && ~/swebench-venv/bin/python -m swebench.harness.run_evaluation --dataset_name princeton-nlp/SWE-bench_Verified --predictions_path predictions.jsonl --max_workers ${workers} --run_id ${name} --namespace swebench --timeout 1800`;
+    'test -x ~/swebench4-venv/bin/python || (python3 -m venv ~/swebench4-venv && ~/swebench4-venv/bin/pip install -q "swebench>=4,<5")';
+  const evaluate = `cd ${remote} && ~/swebench4-venv/bin/python -m swebench.harness.run_evaluation --dataset_name princeton-nlp/SWE-bench_Verified --predictions_path predictions.jsonl --max_workers ${workers} --run_id ${name} --namespace swebench --timeout 1800`;
   const graded = spawnSync('ssh', [HOST, `${setup} && ${evaluate}`], { stdio: 'inherit' });
   if (graded.status !== 0) throw new Error(`grading failed on ${HOST} (exit ${graded.status})`);
   const verdicts = ssh(`cat ${remote}/${name}.${name}.json`);
