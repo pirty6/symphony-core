@@ -17,19 +17,15 @@ const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = proc
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-/** A partial clone per repository, made once: each workspace is a cheap clone of it. */
+/**
+ * A full clone per repository, made once: each workspace is a cheap local clone of it, with every
+ * object at hand (history and blame still work once the remote is removed).
+ */
 function mirrorOf(root: string, repo: string): string {
   const mirror = join(root, 'mirrors', `${repo.replace('/', '__')}.git`);
   if (!existsSync(mirror)) {
     mkdirSync(join(root, 'mirrors'), { recursive: true });
-    git(root, [
-      'clone',
-      '--quiet',
-      '--bare',
-      '--filter=blob:none',
-      `https://github.com/${repo}.git`,
-      mirror,
-    ]);
+    git(root, ['clone', '--quiet', '--bare', `https://github.com/${repo}.git`, mirror]);
   }
   return mirror;
 }
@@ -40,7 +36,8 @@ export function prepareWorkspace(root: string, instance: SweInstance): string {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(root, 'work'), { recursive: true });
   git(root, ['clone', '--quiet', '--no-checkout', mirrorOf(root, instance.repo), dir]);
-  git(dir, ['checkout', '--quiet', instance.base_commit]);
+  // --force: after --no-checkout, a plain checkout leaves out files the default branch shares.
+  git(dir, ['checkout', '--quiet', '--force', instance.base_commit]);
   git(dir, ['remote', 'remove', 'origin']);
   appendFileSync(join(dir, '.git', 'info', 'exclude'), '\n.symphony/\n');
   return dir;
