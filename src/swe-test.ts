@@ -6,35 +6,18 @@
  * instance's own image, which holds the repository's environment. Hidden tests never take part.
  * SYMPHONY_SWE_HOST names the host (ssh; default "tenstorrent").
  */
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { containerScript, imageOf, testCommandFor, testFilesIn } from './core/swebench.js';
+import { workspaceDiff } from './runtime/swebench-workspace.js';
 
 const TIMEOUT_S = 900;
-
-/** The workspace's changes against HEAD, new files included, through a throwaway index. */
-function workspaceDiff(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'swe-index-'));
-  const env = { ...process.env, GIT_INDEX_FILE: join(dir, 'index') };
-  const git = (...args: string[]) =>
-    execFileSync('git', args, { env, encoding: 'utf8', maxBuffer: 64 << 20 });
-  try {
-    git('read-tree', 'HEAD');
-    git('add', '-A');
-    return git('diff', '--cached', '--binary', 'HEAD');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 const [instanceId, repo] = process.argv.slice(2);
 if (!instanceId || !repo) {
   console.error('usage: swe-test <instance_id> <repo>');
   process.exit(2);
 }
-const diff = workspaceDiff();
+const diff = workspaceDiff(process.cwd());
 const command = testCommandFor(repo, testFilesIn(diff));
 const script = containerScript(command, diff.trim().length > 0);
 const host = process.env.SYMPHONY_SWE_HOST?.trim() || 'tenstorrent';
