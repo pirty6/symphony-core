@@ -18,6 +18,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -78,6 +79,21 @@ async function usageOf(workspace: string) {
   return { outcome: run.performance.outcome, inputTokens: total.inputTokens, calls: total.calls };
 }
 
+/**
+ * The edits a run that ended partial moved out of the workspace into a patch (newest, made since
+ * `since`): the run's last attempt, submitted as any harness submits its final diff.
+ */
+function keptPatch(workspace: string, since: number): string {
+  const dir = join(stateDir(workspace, process.env, { move: false }), 'patches');
+  const newest = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((f) => f.endsWith('.patch') && statSync(join(dir, f)).mtimeMs >= since)
+        .toSorted()
+        .at(-1)
+    : undefined;
+  return newest ? readFileSync(join(dir, newest), 'utf8') : '';
+}
+
 /** Symphony's fix pattern on one issue, in its own checkout; its patch, and what it cost. */
 async function playOne(name: string, model: string, instance: SweInstance): Promise<Played> {
   const workspace = prepareWorkspace(ROOT, instance);
@@ -108,7 +124,7 @@ async function playOne(name: string, model: string, instance: SweInstance): Prom
     join(runDir(name), 'logs', `${instance.instance_id}.log`),
     `${run.stdout ?? ''}\n${run.stderr ?? ''}`,
   );
-  const patch = predictionOf(workspaceDiff(workspace));
+  const patch = predictionOf(workspaceDiff(workspace) || keptPatch(workspace, started));
   appendFileSync(
     join(runDir(name), 'predictions.jsonl'),
     `${JSON.stringify({ instance_id: instance.instance_id, model_name_or_path: name, model_patch: patch })}\n`,

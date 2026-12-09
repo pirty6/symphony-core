@@ -18,8 +18,8 @@ const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = proc
   });
 
 /**
- * A full clone per repository, made once: each workspace is a cheap local clone of it, with every
- * object at hand (history and blame still work once the remote is removed).
+ * A full clone per repository, made once, from which a workspace fetches only what it may see.
+ * It serves any commit by id (a workspace asks for its base commit, not a branch).
  */
 function mirrorOf(root: string, repo: string): string {
   const mirror = join(root, 'mirrors', `${repo.replace('/', '__')}.git`);
@@ -27,18 +27,22 @@ function mirrorOf(root: string, repo: string): string {
     mkdirSync(join(root, 'mirrors'), { recursive: true });
     git(root, ['clone', '--quiet', '--bare', `https://github.com/${repo}.git`, mirror]);
   }
+  git(root, ['--git-dir', mirror, 'config', 'uploadpack.allowAnySHA1InWant', 'true']);
   return mirror;
 }
 
-/** A fresh checkout of the instance at its base commit, with no remote, under `root/work`. */
+/**
+ * The instance's repository as it was when the issue was filed: its base commit and that commit's
+ * history, nothing later (a later commit can be the fix itself), checked out, with no remote and
+ * no branch or tag, under `root/work`.
+ */
 export function prepareWorkspace(root: string, instance: SweInstance): string {
   const dir = join(root, 'work', instance.instance_id);
   rmSync(dir, { recursive: true, force: true });
-  mkdirSync(join(root, 'work'), { recursive: true });
-  git(root, ['clone', '--quiet', '--no-checkout', mirrorOf(root, instance.repo), dir]);
-  // --force: after --no-checkout, a plain checkout leaves out files the default branch shares.
-  git(dir, ['checkout', '--quiet', '--force', instance.base_commit]);
-  git(dir, ['remote', 'remove', 'origin']);
+  mkdirSync(dir, { recursive: true });
+  git(dir, ['init', '--quiet']);
+  git(dir, ['fetch', '--quiet', '--no-tags', mirrorOf(root, instance.repo), instance.base_commit]);
+  git(dir, ['checkout', '--quiet', '--force', '--detach', 'FETCH_HEAD']);
   appendFileSync(join(dir, '.git', 'info', 'exclude'), '\n.symphony/\n');
   return dir;
 }
