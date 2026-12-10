@@ -32,6 +32,12 @@ describe('parseProfile', () => {
     ]);
   });
 
+  it('refuses a chat-template option that is not a plain value', () => {
+    expect(
+      parseProfile({ ...GEMMA, template: { enable_thinking: { deep: true } } }).errors,
+    ).toEqual(['profile.template must be an object of true/false, numbers or texts']);
+  });
+
   it('refuses a model pattern that is not a regular expression', () => {
     expect(parseProfile({ ...GEMMA, matches: '(' }).errors).toEqual([
       'profile.matches is not a valid regular expression',

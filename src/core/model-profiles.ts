@@ -63,6 +63,12 @@ export interface ModelProfile {
   readonly prompt: PromptShape;
   readonly session: SessionShape;
   readonly sampling?: Sampling;
+  /**
+   * Chat-template options the model server should apply (vLLM `chat_template_kwargs`), e.g.
+   * `{ enable_thinking: false }` for a Qwen3 that need not reason before every call. Applied by
+   * the model ledger, like sampling.
+   */
+  readonly template?: Readonly<Record<string, boolean | number | string>>;
   /** What a healthy server for this model needs, with why (shown at run start, not enforced). */
   readonly server?: readonly string[];
   /** Where a profile loaded from data came from, e.g. "symphony-model-profiles@abc1234". */

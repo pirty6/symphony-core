@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { QWEN3_PROFILE } from '../core/model-profiles.js';
 import { startLedger, type RunningLedger } from './model-ledger.js';
 
 const STREAMED = [
@@ -132,5 +133,27 @@ describe('model ledger', () => {
     const [file] = readdirSync(join(kept, 'requests'));
     const text = readFileSync(join(kept, 'requests', file!), 'utf8');
     expect([JSON.parse(text), text.includes('secret-key')]).toEqual([received, false]);
+  });
+
+  it("sends the profile's chat-template options where the request set none, and records them", async () => {
+    const thinkingOff = { ...QWEN3_PROFILE, template: { enable_thinking: false } };
+    const shaping = await startLedger({
+      upstream: `http://127.0.0.1:${(model.address() as AddressInfo).port}`,
+      dir: join(root, 'template'),
+      profiles: [thinkingOff],
+    });
+    await (
+      await fetch(`${shaping.url}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'Qwen/Qwen3-32B',
+          messages: [],
+          chat_template_kwargs: { keep: 1 },
+        }),
+      })
+    ).text();
+    await shaping.close();
+    expect(received.chat_template_kwargs).toEqual({ keep: 1, enable_thinking: false });
   });
 });

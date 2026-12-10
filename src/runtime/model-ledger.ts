@@ -38,7 +38,7 @@ interface Shaped {
   /** The body to send on: the request with the profile's sampling where it set none. */
   readonly body: Buffer;
   readonly profile?: string;
-  readonly applied?: Record<string, number>;
+  readonly applied?: Record<string, number | boolean | string>;
 }
 
 /**
@@ -61,13 +61,30 @@ function shape(body: Buffer, opts: LedgerOptions): Shaped {
     },
     opts.profiles,
   );
-  const applied = Object.fromEntries(
+  const sampling = Object.fromEntries(
     Object.entries(profile.sampling ?? {}).filter(
       ([k, v]) => v !== undefined && request[k] === undefined,
     ),
   ) as Record<string, number>;
+  const kwargs = (request.chat_template_kwargs ?? {}) as Record<string, unknown>;
+  const template = Object.fromEntries(
+    Object.entries(profile.template ?? {}).filter(([k]) => kwargs[k] === undefined),
+  );
+  const applied = {
+    ...sampling,
+    ...Object.fromEntries(
+      Object.entries(template).map(([k, v]) => [`chat_template_kwargs.${k}`, v]),
+    ),
+  };
   if (Object.keys(applied).length === 0) return { body, profile: tag };
-  return { body: Buffer.from(JSON.stringify({ ...request, ...applied })), profile: tag, applied };
+  const shaped = {
+    ...request,
+    ...sampling,
+    ...(Object.keys(template).length > 0
+      ? { chat_template_kwargs: { ...kwargs, ...template } }
+      : {}),
+  };
+  return { body: Buffer.from(JSON.stringify(shaped)), profile: tag, applied };
 }
 
 export interface RunningLedger {

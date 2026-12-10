@@ -98,6 +98,11 @@ const PROFILE = fields(
       top_k: number(-1, 1000, true),
       seed: number(0, 2 ** 31 - 1, true),
     }),
+    template: (v, at) =>
+      isObject(v) &&
+      Object.values(v).every((x) => ['boolean', 'number', 'string'].includes(typeof x))
+        ? []
+        : [`${at} must be an object of true/false, numbers or texts`],
     server: texts,
   },
   ['name', 'description', 'prompt', 'session'],

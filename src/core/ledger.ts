@@ -109,7 +109,7 @@ export interface Exchange {
   /** The model profile the ledger resolved for the request, e.g. "qwen3". */
   readonly profile?: string;
   /** The sampling the ledger added from that profile (only what the request did not set). */
-  readonly applied?: Readonly<Record<string, number>>;
+  readonly applied?: Readonly<Record<string, number | boolean | string>>;
   readonly messages?: readonly { readonly role?: string; readonly content?: unknown }[];
   readonly tools?: readonly string[];
   readonly answer?: LedgerAnswer;
