@@ -38,6 +38,8 @@ async function serve(args: readonly string[]): Promise<void> {
     port,
     ...(modelProfile ? { modelProfile } : {}),
     ...(profiles ? { profiles } : {}),
+    // Each request as sent, for an exact replay (SYMPHONY_LEDGER_REQUESTS=1).
+    ...(process.env.SYMPHONY_LEDGER_REQUESTS === '1' ? { keepRequests: true } : {}),
   });
   console.log(`model ledger: ${ledger.url} -> ${upstream}`);
   console.log(`set SYMPHONY_MODEL_URL=${ledger.url}; exchanges go to ${DIR}`);

@@ -5,7 +5,7 @@
  * what came back (text, reasoning, tool calls, tokens), with its status and time. The API key
  * goes upstream and never into the ledger. The files hold your prompts, so only you can read them.
  */
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -26,6 +26,12 @@ export interface LedgerOptions {
   readonly modelProfile?: string;
   /** The profiles to resolve from (default: the built-in ones). */
   readonly profiles?: readonly ModelProfile[];
+  /**
+   * Also keep each request exactly as sent on (full tool definitions included), one file per
+   * exchange under `requests/`, so a step can be replayed byte for byte. The API key travels in a
+   * header, never in the body, so it is not kept.
+   */
+  readonly keepRequests?: boolean;
 }
 
 interface Shaped {
@@ -140,11 +146,20 @@ export async function startLedger(opts: LedgerOptions): Promise<RunningLedger> {
       mode: 0o600,
     });
 
+  const keep = async (at: string, id: number, body: Buffer) => {
+    if (!opts.keepRequests || body.length === 0) return;
+    await mkdir(join(opts.dir, 'requests'), { recursive: true, mode: 0o700 });
+    await writeFile(join(opts.dir, 'requests', `${at.slice(0, 10)}-${id}.json`), body, {
+      mode: 0o600,
+    });
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const started = now();
     const id = ++next;
     const shaped = shape(await readAll(req), opts);
     const body = shaped.body;
+    await keep(started.toISOString(), id, body);
     const base = {
       id,
       at: started.toISOString(),

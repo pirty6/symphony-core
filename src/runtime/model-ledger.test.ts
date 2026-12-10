@@ -107,4 +107,30 @@ describe('model ledger', () => {
     expect(answer.status).toBe(502);
     expect(ledgerText()).toMatch(/"path":"\/v1\/models","ms":\d+,"status":502/);
   });
+
+  it('keeps each request exactly as sent on, when asked, and never the key', async () => {
+    const kept = join(root, 'kept');
+    const keeping = await startLedger({
+      upstream: `http://127.0.0.1:${(model.address() as AddressInfo).port}`,
+      dir: kept,
+      keepRequests: true,
+    });
+    await (
+      await fetch(`${keeping.url}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret-key', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'Qwen/Qwen3-32B',
+          messages: [],
+          tools: [
+            { type: 'function', function: { name: 'edit_file', parameters: { type: 'object' } } },
+          ],
+        }),
+      })
+    ).text();
+    await keeping.close();
+    const [file] = readdirSync(join(kept, 'requests'));
+    const text = readFileSync(join(kept, 'requests', file!), 'utf8');
+    expect([JSON.parse(text), text.includes('secret-key')]).toEqual([received, false]);
+  });
 });
