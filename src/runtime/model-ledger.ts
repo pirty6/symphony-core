@@ -152,16 +152,38 @@ async function relay(upstream: Response, res: ServerResponse): Promise<string> {
   return text + decoder.decode();
 }
 
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+const warn = (message: string): void => {
+  process.stderr.write(`model ledger: ${message}\n`);
+};
+
+/** Answer with plain text, unless the answer has already begun or ended. */
+export function replyText(res: ServerResponse, status: number, message: string): void {
+  if (res.writableEnded || res.destroyed) return;
+  if (!res.headersSent) res.writeHead(status, { 'content-type': 'text/plain' });
+  res.end(message);
+}
+
 export async function startLedger(opts: LedgerOptions): Promise<RunningLedger> {
   await mkdir(opts.dir, { recursive: true, mode: 0o700 });
   const now = opts.now ?? (() => new Date());
   const upstream = opts.upstream.replace(/\/+$/, '');
   let next = 0;
 
-  const record = async (entry: LedgerEntry) =>
-    appendFile(join(opts.dir, `${entry.at.slice(0, 10)}.jsonl`), `${JSON.stringify(entry)}\n`, {
-      mode: 0o600,
-    });
+  /** Best effort: a ledger that cannot be written never changes what the client gets. */
+  const record = async (entry: LedgerEntry): Promise<void> => {
+    try {
+      await appendFile(
+        join(opts.dir, `${entry.at.slice(0, 10)}.jsonl`),
+        `${JSON.stringify(entry)}\n`,
+        { mode: 0o600 },
+      );
+    } catch (error) {
+      warn(`could not write exchange ${entry.id}: ${messageOf(error)}`);
+    }
+  };
 
   const keep = async (at: string, id: number, body: Buffer) => {
     if (!opts.keepRequests || body.length === 0) return;
@@ -174,9 +196,21 @@ export async function startLedger(opts: LedgerOptions): Promise<RunningLedger> {
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const started = now();
     const id = ++next;
-    const shaped = shape(await readAll(req), opts);
+    let shaped: Shaped;
+    try {
+      shaped = shape(await readAll(req), opts);
+    } catch (error) {
+      warn(`could not read request ${id}: ${messageOf(error)}`);
+      res.destroy();
+      return;
+    }
     const body = shaped.body;
-    await keep(started.toISOString(), id, body);
+    try {
+      await keep(started.toISOString(), id, body);
+    } catch (error) {
+      replyText(res, 500, `model ledger: could not keep the request: ${messageOf(error)}`);
+      return;
+    }
     const base = {
       id,
       at: started.toISOString(),
@@ -193,16 +227,34 @@ export async function startLedger(opts: LedgerOptions): Promise<RunningLedger> {
       });
       const text = await relay(answer, res);
       const ms = now().getTime() - started.getTime();
-      await record({ ...base, ms, status: answer.status, ...sentOf(body), ...receivedOf(text) });
+      await record({
+        ...base,
+        ms,
+        status: answer.status,
+        ...sentOf(body),
+        ...receivedOf(text),
+      });
     } catch (e) {
       const ms = now().getTime() - started.getTime();
-      await record({ ...base, ms, status: 502, ...sentOf(body), body: (e as Error).message });
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
-      res.end(`model ledger: the model server did not answer: ${(e as Error).message}`);
+      await record({
+        ...base,
+        ms,
+        status: 502,
+        ...sentOf(body),
+        body: messageOf(e),
+      });
+      replyText(res, 502, `model ledger: the model server did not answer: ${messageOf(e)}`);
     }
   };
 
-  const server: Server = createServer((req, res) => void handle(req, res));
+  const server: Server = createServer((req, res) => {
+    req.on('error', (error) => warn(`request failed: ${messageOf(error)}`));
+    res.on('error', (error) => warn(`response failed: ${messageOf(error)}`));
+    handle(req, res).catch((error: unknown) => {
+      warn(`could not handle a request: ${messageOf(error)}`);
+      replyText(res, 500, 'model ledger: could not handle the request');
+    });
+  });
   await new Promise<void>((resolve) =>
     server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve),
   );
