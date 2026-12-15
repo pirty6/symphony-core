@@ -420,7 +420,13 @@ export function adaptPattern(
       );
       return n;
     }
-    return { ...n, directive: `${n.directive}\n\nFor this request: ${text.trim()}` };
+    const guidance = `\n\nFor this request: ${text.trim()}`;
+    // A brief carries the request's guidance too: a model that is sent it must not lose it.
+    return {
+      ...n,
+      directive: `${n.directive}${guidance}`,
+      ...(n.brief ? { brief: `${n.brief}${guidance}` } : {}),
+    };
   });
   for (const id of Object.keys(directives)) {
     if (!pattern.nodes.some((n) => n.id === id))

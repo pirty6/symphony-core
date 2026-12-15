@@ -6,6 +6,7 @@ import { hangman } from './hangman.js';
 import { implement } from './implement.js';
 import { analyze } from './analyze.js';
 import { investigate } from './investigate.js';
+import { optimize } from './optimize.js';
 import { enabledExtras } from './extras/index.js';
 import { composedScore, maestro, maestroThen } from './maestro.js';
 import { refactor } from './refactor.js';
@@ -20,6 +21,7 @@ export const PATTERNS: readonly Pattern[] = [
   investigate,
   fix,
   refactor,
+  optimize,
   implement,
   backlog,
   review,
@@ -66,6 +68,7 @@ export {
   investigate,
   maestro,
   maestroThen,
+  optimize,
   refactor,
   review,
 };

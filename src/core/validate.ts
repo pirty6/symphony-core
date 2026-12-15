@@ -209,6 +209,9 @@ export function validateGraph(g: PatternGraph): ValidationReport {
       case 'agent':
         if (!ROLES.has(n.role)) errors.push({ ...at, message: `invalid role '${n.role}'` });
         if (!n.directive?.trim()) errors.push({ ...at, message: 'agent node needs a directive' });
+        // A model sent the brief would get no instructions at all.
+        if (n.brief !== undefined && !n.brief.trim())
+          errors.push({ ...at, message: 'a brief must say what the step does, or be left out' });
         unknownField(n.reads, 'reads');
         unknownField(n.writes, 'writes');
         if (n.retries !== undefined && (!Number.isInteger(n.retries) || n.retries < 0)) {

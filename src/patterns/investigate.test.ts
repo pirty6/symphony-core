@@ -122,6 +122,19 @@ describe('investigate adapts its evidence to the question', () => {
     expect(r.state.state.consulted).toEqual([]);
   });
 
+  it('the engine reads at most maxPages pages, the first the AI listed', () => {
+    const listed = Array.from({ length: 9 }, (_, i) => `https://docs.example.org/page${i}`);
+    const { r } = runWith(['web'], demo.approvals, {
+      agents: {
+        listPages: () => ({
+          updates: { pages: listed, queries: ['q'] },
+          verdict: { outcome: 'applied', confidence: 1, shouldTerminate: false, reason: 'r' },
+        }),
+      },
+    });
+    expect(r.state.state.pages).toEqual(listed.slice(0, 4));
+  });
+
   it('repo question: inventories and triages every file, reads the relevant ones, no web', () => {
     const { r, ran } = runWith(['workspace', 'git-history']);
     expect(ran).toEqual(expect.arrayContaining(['inventory', 'triage', 'deepRead', 'sweep']));
@@ -938,6 +951,47 @@ describe('investigate answers several subjects side by side', () => {
     const plan = r.state.steps.find((st) => st.nodeId === 'plan');
     expect(JSON.stringify(plan?.attempts ?? r.state.pause)).toMatch(/2 to 8 independent subjects/);
     expect(r.state.outcome).not.toBe('success');
+  });
+});
+
+/** Gaps never close, a person approves the question with no hint, and research adds `found(visit)`. */
+const unattendedChase = (found: (visit: number) => string[]): DemoScript => {
+  const v = { outcome: 'applied' as const, confidence: 0.2, shouldTerminate: false, reason: 'r' };
+  return {
+    ...demo,
+    agents: {
+      ...demo.agents,
+      assess: (s) => ({
+        updates: { ...assessFor(s, [(s.subQuestions as string[])[0]!]), confidence: 0.2 },
+        verdict: v,
+      }),
+      chase: (s, visit) => {
+        const r = demo.agents!.chase!(s, visit);
+        return { ...r, updates: { ...r.updates, newFindings: found(visit) } };
+      },
+    },
+    approvals: { ...demo.approvals, clarify: () => ({ approved: true, updates: { hint: '' } }) },
+  };
+};
+
+const chasesIn = (script: DemoScript) => {
+  const r = runScripted(
+    compileInvestigate({ goal: 'g', context: { ...demo.context!, complexity: 1 } }),
+    script,
+  );
+  return r.state.steps.filter((x) => x.nodeId === 'chase').length;
+};
+
+describe('investigate converges on an open gap', () => {
+  it('an empty hint does not start the gap rounds again', () => {
+    const everyRoundFinds = unattendedChase((visit) => [
+      `git-history | commit c${visit} — found on visit ${visit}`,
+    ]);
+    expect(chasesIn(everyRoundFinds)).toBe(demo.context!.maxGapRounds ?? 2);
+  });
+
+  it('a gap round that adds no finding ends the chase', () => {
+    expect(chasesIn(unattendedChase(() => []))).toBe(1);
   });
 });
 

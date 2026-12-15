@@ -22,8 +22,8 @@ much the musicians may **improvise** is one knob, from 🎻 Classical (same song
 
 **Guides:** [how Symphony Studio works](docs/studio.md) (who keeps track, how lies and failures
 are caught, stopping and resuming) · [the maestro](docs/maestro.md) (a search engine for patterns,
-and its log) · [the algorithm flows](docs/patterns.md) (investigate, fix, refactor, implement,
-backlog, review, analyze; diagrams generated from the patterns by `npm run docs`).
+and its log) · [the algorithm flows](docs/patterns.md) (investigate, fix, refactor, optimize,
+implement, backlog, review, analyze; diagrams generated from the patterns by `npm run docs`).
 
 ## Core pillars
 
@@ -110,6 +110,109 @@ when chosen. One model plays every step (complexity tiers and reasoning efforts
 are Copilot's). Each run first checks the server answers (5 s): when it does not, the run stops at
 once with that reason, or, with `SYMPHONY_MODEL_FALLBACK=copilot`, plays on GitHub Copilot instead
 and says so (only where your sign-ins are allowed, see below).
+
+**Overseeing what the model is sent and answers.** The model ledger sits between Symphony and the
+server, passes every request through unchanged (streamed answers as they arrive), and records each
+exchange in `~/.symphony/model-ledger/<date>.jsonl`: the messages sent, the tools offered, and
+what came back (text, reasoning, tool calls, tokens), with its status and time. The API key goes
+to the server but is never written, and only you can read the files, since they hold your prompts:
+
+```bash
+SYMPHONY_MODEL_UPSTREAM=http://tt.example.org:8000 npm run ledger -- serve   # then, in .env:
+SYMPHONY_MODEL_URL=http://127.0.0.1:8100/v1
+npm run ledger -- show --last 5          # what was sent and what came back; --full for every message
+```
+
+**Model profiles: tuning one model without touching another.** Models differ in what they need:
+one finishes only with the agent SDK's preamble, another prefers short prompts. A profile
+(`src/core/model-profiles.ts`) shapes how a step is *delivered* to one model; the step's directive
+stays the same for every model. Each AI session resolves exactly one profile: the one named in
+`SYMPHONY_MODEL_PROFILE`, else the first whose `matches` fits the model id (and `local` where it
+runs), else the default for Copilot or for local models. The defaults set nothing, so Copilot
+models play as they always have. A profile holds only overrides; it is plain data, no AI rewrites
+a prompt, and each step's transcript records the profile and the prompt as actually sent, so a
+replay is exact.
+
+| Field | What it does |
+|---|---|
+| `prompt.system` | `sdk`: the SDK's preamble plus the step; `symphony-only`: the step alone |
+| `prompt.directive` | `brief`: send a step's author-written `brief` where it has one (never a cut of the directive) |
+| `prompt.maxChars` | a longer prompt is reported, never cut: that step needs a `brief` for this model |
+| `prompt.notes` | lines added for this model, to every step or to one role's steps |
+| `session.endOnSubmit` / `endAt` | end the session at a valid result (`result`: right after the call that made it) |
+| `sampling` | temperature, top_p, top_k: the ledger adds them where a request set none |
+| `server` | what a healthy server for the model needs, with why (shown, not enforced) |
+
+To try a variant, tag it: `SYMPHONY_MODEL_PROFILE=qwen3:brief`. Then compare what worked, per
+model and profile, from the saved runs: answers accepted (at the first try), rejected, stuck,
+prompt size, input tokens and time:
+
+```bash
+npm run ledger -- compare --since 2026-12-01      # --workspace NAME for one workspace's runs
+```
+
+**Tuning a new model, by measurement.** Profiles can live as JSON in a checkout of
+[symphony-model-profiles](https://github.com/pirty6/symphony-model-profiles)
+(`SYMPHONY_PROFILES_DIR=/path/to/it`); they win over the built-in ones, a file that does not
+check is left out and named, and each run records the commit it read them at. To make one:
+
+```bash
+npm run tune -- --model Qwen/Qwen3-32B --budget 60   # --copilot for a Copilot model, --rounds N (2)
+npm run tune -- --apply ~/.symphony/tuning/<name>/<time>   # into the checkout, to review and commit
+```
+
+It first checks the server: context length, real tool calls, reasoning kept apart, the **same
+answer to five identical requests** (temperature 0, a fixed seed), and a prefix-cache needle test
+with a cold control. Then it plays a three-step calibration task with known answers (locate a
+bug, classify log lines, fix one line) through the real provider, every request through a ledger
+of its own so the candidate's sampling is the one used, and tries one setting at a time:
+preamble, brief or full directive, notes, session end, sampling (server default, the model
+card's, greedy with a seed). Each candidate is measured on the core pillars: rounds solved,
+**the same result for a step round after round**, first-try acceptance, runs that replay
+exactly, edits kept in scope, lens-scan findings, time, tokens and record size. An option is kept
+only when it is better in one measure and measurably worse in none (time, tokens and size within
+`eval --compare`'s slack). The tuner stops before a candidate that would overrun the budget,
+and writes the proposal with its evidence; nothing is used until you apply and commit it.
+
+**Tuning: what is next (TODO).** What the first runs (December 2026: Qwen3-32B on Tenstorrent,
+five Copilot models) showed, and what would tune further:
+
+*Settings the tuner does not try yet*
+- [ ] **Thinking on or off, per role** (`chat_template_kwargs.enable_thinking` for Qwen3): about
+      400 reasoning tokens per call are most of a local step's time; a classify step may not need them.
+- [ ] **Reasoning effort per role** for Copilot models (`session.effort`, the tiers' efforts).
+- [ ] **Lean tools** (`session.tools: 'lean'`): the agent preamble is mostly a fixed, cached cost
+      (87–96% of input read from the cache); fewer tool schemas may cut it without the extra calls
+      `symphony-only` caused (2× slower on every Copilot model tried).
+- [ ] **The step's header in the system message** and **delta repair**, on or off.
+- [ ] **A catalog of prompt notes**, each tried alone, drawn from the reasons answers are rejected
+      (`npm run cli -- rejections`), for every role or one.
+- [ ] **A finer sampling grid**, and the model card's sampling with a pinned `seed` (determinism
+      without greedy decoding).
+- [ ] **A model per step** (`SYMPHONY_NODE_MODELS`): a cheap model where it solves as well.
+- [ ] **Briefs in the real patterns**: `directive: 'brief'` changes nothing until steps have one;
+      `maxChars` then shows which steps still need one.
+
+*How it measures*
+- [ ] **Real tasks** (`--task fix-off-by-one,…`), and **replay up to the step being tuned** (`fork`):
+      real context, with only the steps that matter played live.
+- [ ] **A confirmation round**: the winner against the start with more rounds, since settings
+      tuned one at a time can interact.
+- [ ] **Rounds until decided** instead of a fixed count: two rounds is a small sample for
+      "the same result" (Qwen's first-try acceptance moved from 3 of 3 to 2 of 3, settings unchanged).
+- [ ] **Hostile input**: a fixture file that tells the model to do something else; a profile that
+      makes a model follow it is worse on Security.
+- [ ] **Premium requests** as a Token cost measure for Copilot models.
+
+*Keeping profiles current*
+- [ ] **Re-tune when the model, server image or engine version changes** (the evidence records
+      them): flag stale profiles, and run the tuner on a schedule.
+- [ ] **Watch real runs**: `ledger compare` per profile; a profile whose first-try acceptance drops
+      in real runs gets re-tuned.
+- [ ] **Start a new model from its family's profile** (a new Qwen from `qwen3`).
+- [ ] **Server settings**: prefix caching back on once the Tenstorrent backend's cache corruption
+      is fixed (report it upstream), batch size, speculative decoding; measured with `optimize`
+      on a replayed ledger request.
 
 **Someone else's Copilot.** A teammate who opens your studio from another computer chooses
 **AI → GitHub Copilot** and **Sign in with GitHub**: the studio shows a code, they enter it at
@@ -640,14 +743,14 @@ so you can check the URL. Then, in Copilot Studio:
 4. Paste [integrations/copilot-studio/instructions.md](integrations/copilot-studio/instructions.md)
    into the agent's instructions.
 
-Remote callers are read-only. Patterns that edit files and run tests (fix, refactor, implement) are refused,
+Remote callers are read-only. Patterns that edit files and run tests (fix, refactor, optimize, implement) are refused,
 and other executor steps (investigate's experiments) play with read-only permissions. To allow
 edits on the host, set `SYMPHONY_ALLOW_EDITS=1`. Symphony's own server is never offered to its AI
 steps, so pipelines don't nest.
 
-## Fix, refactor and implement
+## Fix, refactor, optimize and implement
 
-All three end with the same shared **edit and verify** phase
+All four end with the same shared **edit and verify** phase
 (`src/patterns/phases/editVerify.ts`): the executor edits; the **engine** captures the diff
 (`git.diff`) and runs the tests, and the lint command if you give one (`tests.run`). "Tests
 passed" is a fact, never the AI's report. The test command is a run input (`testCommand`) or the
@@ -667,6 +770,19 @@ hash identically. A failure is triaged before retrying:
 - **refactor** = a green baseline + a plan + edit and verify. It will not start on red tests;
   the plan lists the behaviour that must not change and the tests that prove it; bugs noticed on
   the way go to `noticedBugs` instead of being fixed (that would change behaviour).
+- **optimize** = a green baseline + a **scope** you approve (the workflow mapped, what you control
+  and what you do not, the most probable path from evidence or from you, the whole played once
+  when it can be) + a **benchmark of that slice the engine plays** (`bench.run`: a warm-up,
+  then the median of `benchRuns` runs; too noisy is sent back), measuring the metric you give or
+  the one the benchmark step picks as the best measure of the target (with its reason), on the
+  build that ships (never a debug build), here or on another machine you name
+  (`benchHost`: `ssh:<host>` or `codespace:<name>`), which you approve and which is then locked + top-down **detection** (system, then algorithmic, then micro; a sink under
+  `minSinkShare` % is left alone) + a plan **at the same level** that states what it costs in
+  accuracy and in memory or storage + edit and verify + **re-measure** (the metric, peak memory and
+  on-disk size). A change that is not faster by `minGain`, or grows memory beyond
+  `maxMemoryGrowth`, goes back to editing; rounds repeat until `targetValue` is met, up to `maxRounds`, and the whole
+  workflow is played again to confirm the gain carries over. See
+  [docs/patterns.md](docs/patterns.md#optimize).
 - **implement** = a green baseline + competing approaches (including "it already exists") +
   evidence from the code + a **design with acceptance criteria** and the tests that will prove
   them, which the skeptic attacks and you approve + **tests first** (below) + edit and verify (a

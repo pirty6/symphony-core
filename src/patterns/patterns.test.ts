@@ -14,6 +14,7 @@ const PATTERN_NAMES = [
   'investigate',
   'fix',
   'refactor',
+  'optimize',
   'implement',
   'backlog',
   'review',
@@ -57,6 +58,7 @@ describe('pattern library', () => {
       expect.arrayContaining([
         'fix.apply',
         'refactor.apply',
+        'optimize.apply',
         'implement.apply',
         'implement.writeTests',
       ]),
@@ -66,6 +68,7 @@ describe('pattern library', () => {
         'review.analyze',
         'fix.prReview',
         'refactor.prReview',
+        'optimize.prReview',
         'implement.prReview',
       ]),
     );
@@ -89,6 +92,10 @@ describe('pattern library', () => {
 
   it('refactor is valid', () => {
     expectValid('refactor');
+  });
+
+  it('optimize is valid', () => {
+    expectValid('optimize');
   });
 
   it('implement is valid', () => {
@@ -125,6 +132,10 @@ describe('pattern library', () => {
 
   it('refactor demo runs to completion deterministically', () => {
     expectDemoDeterministic('refactor');
+  });
+
+  it('optimize demo runs to completion deterministically', () => {
+    expectDemoDeterministic('optimize');
   });
 
   it('implement demo runs to completion deterministically', () => {

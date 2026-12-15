@@ -246,9 +246,15 @@ const CHASE = chaseSteps({
     },
   ],
   merge: [
+    { field: 'findingsBeforeChase', expr: 'len(findings)' },
     ...MERGE_FINDINGS,
     ...STATUS,
-    { field: 'gapRounds', expr: 'gapRounds + 1' },
+    // A round that adds no finding ends this round of chasing: asking again finds nothing new.
+    // A real hint or a debate round starts it again (they reset gapRounds).
+    {
+      field: 'gapRounds',
+      expr: 'if(len(findings) > findingsBeforeChase, gapRounds + 1, maxGapRounds)',
+    },
     { field: 'chaseRounds', expr: 'chaseRounds + 1' },
   ],
 });
@@ -551,6 +557,13 @@ export const investigate: Pattern = {
       { name: 'scopeQueries', type: 'string[]', description: 'Every search made to locate them' },
       { name: 'pages', type: 'string[]', description: 'Web pages to read in full (URLs)' },
       {
+        name: 'maxPages',
+        type: 'number',
+        initial: 4,
+        min: 0,
+        description: 'Web pages read at most, the most authoritative first (the engine keeps them)',
+      },
+      {
         name: 'experiments',
         type: 'string[]',
         description: 'Experiments to run: command, what it measures',
@@ -850,6 +863,11 @@ export const investigate: Pattern = {
       },
       { name: 'gapRounds', type: 'number' },
       { name: 'maxGapRounds', type: 'number', initial: 2 },
+      {
+        name: 'findingsBeforeChase',
+        type: 'number',
+        description: 'Findings before the last gap round: a round that adds none ends the chase',
+      },
       { name: 'chaseRounds', type: 'number', description: 'Gap research rounds in the whole run' },
       {
         name: 'maxChaseRounds',
@@ -1287,14 +1305,22 @@ export const investigate: Pattern = {
     },
     { id: 'needWeb', kind: 'condition', label: 'Web?', expression: 'includes(useSources, "web")' },
     {
+      id: 'capPages',
+      kind: 'compute',
+      label: 'Keep the first pages',
+      // The engine bounds the web reading, most authoritative first: how many pages a run reads
+      // no longer varies with the model (2 to 9 for the same question before).
+      assign: [{ field: 'pages', expr: 'take(pages, maxPages)' }],
+    },
+    {
       id: 'listPages',
       kind: 'agent',
       role: 'assessor',
       capabilities: ['web'],
       label: 'List web pages',
       directive:
-        'For EVERY sub-question, search the web with several queries (start from `searchTerms`) and list the pages worth reading in full: official documentation, changelogs, issue and discussion threads, benchmarks, papers. Look past the first results. Put one URL per entry in `pages`, most authoritative first (at most 15). Record every query in `queries`.',
-      reads: ['question', 'subQuestions', 'searchTerms'],
+        'For EVERY sub-question, search the web with several queries (start from `searchTerms`) and list the pages worth reading in full: official documentation, changelogs, issue and discussion threads, benchmarks, papers. Look past the first results. Put one URL per entry in `pages`, most authoritative first (at most `maxPages`; the engine reads only that many): only pages about what the question or its sub-questions name (the libraries, APIs and behaviour in question), never general manuals of the tools you use. Record every query in `queries`.',
+      reads: ['question', 'subQuestions', 'searchTerms', 'maxPages'],
       writes: ['pages', 'queries'],
       retries: 2,
       checks: [
@@ -1910,7 +1936,8 @@ export const investigate: Pattern = {
       assign: [
         // Asked once; an empty hint stays empty rather than a placeholder passing as one.
         { field: 'hintAsked', expr: 'true' },
-        { field: 'gapRounds', expr: '0' },
+        // Only a real hint earns new rounds: an unattended run approves the question with none.
+        { field: 'gapRounds', expr: 'if(empty(hint), gapRounds, 0)' },
       ],
     },
     {
@@ -2216,7 +2243,8 @@ Find real paths, test names and table names with read-only tools first. Use the 
     { id: 'queueScope-needWeb', from: 'queueScope', to: 'needWeb' },
     { id: 'needWeb-listPages', from: 'needWeb', to: 'listPages', branch: 'then' },
     { id: 'needWeb-needExperiments', from: 'needWeb', to: 'needExperiments', branch: 'else' },
-    { id: 'listPages-needExperiments', from: 'listPages', to: 'needExperiments' },
+    { id: 'listPages-capPages', from: 'listPages', to: 'capPages' },
+    { id: 'capPages-needExperiments', from: 'capPages', to: 'needExperiments' },
     {
       id: 'needExperiments-design',
       from: 'needExperiments',
@@ -2325,7 +2353,8 @@ Find real paths, test names and table names with read-only tools first. Use the 
     { id: 'multiPart-answer', from: 'multiPart', to: 'answer', branch: 'else' },
     { id: 'answerParts-answer', from: 'answerParts', to: 'answer' },
     // A hint you gave always gets its round of research (counted in chaseRounds).
-    { id: 'useHint-aimChase', from: 'useHint', to: 'aimChase' },
+    // Through the round check: a real hint has reset the rounds, an empty one leaves none.
+    { id: 'useHint-moreGaps', from: 'useHint', to: 'moreGaps' },
     { id: 'answer-listOpen', from: 'answer', to: 'listOpen' },
     { id: 'listOpen-challenge', from: 'listOpen', to: challenge.entry },
     ...challenge.edges,
