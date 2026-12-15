@@ -25,9 +25,11 @@ import {
   remoteDir,
   remoteElapsed,
   runCommandOn,
-  storageCommand,
+  measuredCommand,
+  profilerProbe,
+  remoteBenchRefusal,
+  storageProbe,
   syncCommand,
-  withPeakMemory,
   buildCommandOn,
   type Isolation,
   type RemoteHost,
@@ -125,7 +127,10 @@ const MAX_OUTPUT = 32 * 1024 * 1024;
 function killTree(pid: number | undefined): void {
   if (pid === undefined) return;
   if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
   } else {
     try {
       process.kill(-pid, 'SIGKILL');
@@ -229,7 +234,7 @@ export type BenchResult = {
   readonly resolution: number;
   /** The median peak memory of the runs, in KB (0: the machine could not say). */
   readonly peakMemoryKb: number;
-  /** The size of the build's and the program's files on disk after the runs, in KB (0: none named). */
+  /** The size of the build's and the program's files on disk after the runs, in KB (0: none named, or not measured: the output says which). */
   readonly storageKb: number;
   readonly output: string;
   readonly command: string;
@@ -298,10 +303,18 @@ const percent = (share: number): string => `${Math.round(share * 100)}%`;
 const sampleOf = (run: Execution, metric: string): Reading | undefined =>
   metric
     ? readingFrom(run.raw, metric)
-    : { value: Number(run.elapsedMs.toFixed(1)), resolution: WALL_CLOCK_RESOLUTION };
+    : {
+        value: Number(run.elapsedMs.toFixed(1)),
+        resolution: WALL_CLOCK_RESOLUTION,
+      };
+
+/** On Windows, commands run through cmd.exe; read when used, so a test can stand in for it. */
+const localShellIsPosix = (): boolean => process.platform !== 'win32';
 
 /** Where a benchmark plays: this machine, or another a person named. */
 type BenchHost = {
+  /** Whether the shell the commands run in is POSIX: the measuring tools are, or are absent. */
+  readonly posix: boolean;
   /** Said with the result, so the record shows where it was measured. */
   readonly label: string;
   /** Builds the code under test there, untimed, before the runs. */
@@ -311,6 +324,7 @@ type BenchHost = {
 };
 
 const localHost = (plan: BenchPlan, ctx: ToolContext): BenchHost => ({
+  posix: localShellIsPosix(),
   label: `this machine: ${cpus().length} cores, load ${loadavg()[0]!.toFixed(1)}`,
   build: () => execute(plan.build, ctx, plan.timeoutMs),
   play: (command) => execute(command, ctx, plan.timeoutMs),
@@ -332,6 +346,7 @@ async function remoteHost(
   if (sync.failure)
     return `copying the workspace to ${describeHost(host)}: ${sync.failure}\n${normalizeOutput(sync.raw)}`.trim();
   return {
+    posix: true,
     label: `${describeHost(host)}: ${sync.raw.trim().split('\n').at(-1)!.trim()}, ${ISOLATION_LABEL[plan.isolation]}`,
     build: () => execute(buildCommandOn(host, dir, plan), ctx, plan.timeoutMs),
     play: async (command) => {
@@ -342,7 +357,11 @@ async function remoteHost(
           ...run,
           failure: run.failure || `${describeHost(host)} did not report how long it took`,
         };
-      return { failure: run.failure, raw: timed.raw, elapsedMs: timed.elapsedMs };
+      return {
+        failure: run.failure,
+        raw: timed.raw,
+        elapsedMs: timed.elapsedMs,
+      };
     },
   };
 }
@@ -351,7 +370,8 @@ async function remoteHost(
 async function hostFor(plan: BenchPlan, ctx: ToolContext): Promise<BenchHost | string> {
   if (!plan.host) return localHost(plan, ctx);
   const host = parseHost(plan.host);
-  return typeof host === 'string' ? host : remoteHost(host, plan, ctx);
+  if (typeof host === 'string') return host;
+  return remoteBenchRefusal(localShellIsPosix(), host) ?? remoteHost(host, plan, ctx);
 }
 
 /** Why building the code where it is measured failed, or empty (also when nothing is built). */
@@ -363,10 +383,12 @@ async function buildOn(host: BenchHost, plan: BenchPlan, ctx: ToolContext): Prom
     : '';
 }
 
-/** The on-disk size of what the build and the program left, after the runs (0: none named). */
-async function storageOn(host: BenchHost, plan: BenchPlan): Promise<number> {
-  if (plan.artifacts.length === 0) return 0;
-  return storageFrom((await host.play(storageCommand(plan.artifacts))).raw) ?? 0;
+/** The on-disk size of what the build and the program left, after the runs; undefined: not measured. */
+async function storageOn(host: BenchHost, plan: BenchPlan): Promise<number | undefined> {
+  if (plan.artifacts.length === 0) return undefined;
+  const probe = storageProbe(plan.artifacts, host.posix);
+  if (probe === undefined) return undefined;
+  return storageFrom((await host.play(probe)).raw);
 }
 
 type Played = {
@@ -389,7 +411,7 @@ async function playRuns(
   let resolution = 0;
   let output = '';
   for (let i = 0; i < plan.warmup + plan.runs; i++) {
-    const played = await host.play(withPeakMemory(plan.command));
+    const played = await host.play(measuredCommand(plan.command, host.posix));
     const { raw, peakKb } = peakMemoryFrom(played.raw);
     const run = { ...played, raw };
     output = normalizeOutput(run.raw, ctx.workspace);
@@ -433,7 +455,9 @@ export async function runBenchmark(
   const storageKb = await storageOn(host, plan);
   const footprint = [
     ...(peakMemoryKb > 0 ? [`peak memory ${peakMemoryKb} KB`] : []),
-    ...(plan.artifacts.length > 0 ? [`on disk ${storageKb} KB`] : []),
+    ...(plan.artifacts.length > 0
+      ? [storageKb === undefined ? 'on disk not measured' : `on disk ${storageKb} KB`]
+      : []),
   ];
   const summary = [
     `${plan.runs} runs on ${host.label}: median ${value} (printed to ${played.resolution}), spread ${percent(spread)} (middle half), range ${percent(range)}`,
@@ -446,7 +470,7 @@ export async function runBenchmark(
     spread,
     resolution: played.resolution,
     peakMemoryKb,
-    storageKb,
+    storageKb: storageKb ?? 0,
     output: `${summary}\n${played.output}`.trim(),
     command: plan.command,
   };
@@ -455,16 +479,17 @@ export async function runBenchmark(
 /** Lines kept of each profiler's output: a report's head and its tail. */
 const PROFILE_LINES = 200;
 
-/** Which profilers the machine has, and whether perf is open to the run's user. */
-const PROFILER_PROBE = `printf 'profilers:'; for t in perf valgrind gprof py-spy xctrace sample; do command -v $t >/dev/null 2>&1 && printf ' %s' $t; done; echo; echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo n/a)"`;
-
 export type ProfileResult = {
   readonly passed: boolean;
   readonly tools: string;
   readonly output: string;
 };
 
-const profileRefused = (output: string): ProfileResult => ({ passed: false, tools: '', output });
+const profileRefused = (output: string): ProfileResult => ({
+  passed: false,
+  tools: '',
+  output,
+});
 
 const stringList = (value: unknown): string[] =>
   Array.isArray(value)
@@ -499,7 +524,7 @@ export async function runProfile(
   const plan = benchPlan(args);
   const host = await hostFor(plan, ctx);
   if (typeof host === 'string') return profileRefused(host);
-  const probe = await host.play(PROFILER_PROBE);
+  const probe = await host.play(profilerProbe(host.posix));
   const tools = plainText(probe.raw, ctx.workspace).trim();
   if (commands.length === 0) return { passed: !probe.failure, tools, output: '' };
   const built = await buildOn(host, plan, ctx);
@@ -533,7 +558,9 @@ async function workspaceKey(ctx: ToolContext, command: string): Promise<string |
   try {
     // No commits yet: no HEAD, and the working changes are everything.
     const [head, { hash }] = await Promise.all([
-      git('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: ctx.workspace }).then(
+      git('git', ['rev-parse', '--verify', '-q', 'HEAD'], {
+        cwd: ctx.workspace,
+      }).then(
         (r) => r.stdout.trim(),
         () => '',
       ),
@@ -639,7 +666,11 @@ export async function workspaceDiff(
   const extra = unshown.length
     ? `\nuntracked files:\n${unshown.map((f) => `  ${f}`).join('\n')}`
     : '';
-  return { diff: `${shown}${extra}`.trim(), hash: h.digest('hex').slice(0, 16), files };
+  return {
+    diff: `${shown}${extra}`.trim(),
+    hash: h.digest('hex').slice(0, 16),
+    files,
+  };
 }
 
 /** A git revision or range ("main...HEAD", "abc123..HEAD", "HEAD~1"): never an option. */
@@ -666,7 +697,10 @@ async function rangeDiff(
     );
     return { diff: stdout.trimEnd(), error: '' };
   } catch (e) {
-    return { diff: '', error: (e as Error).message.split('\n')[0] ?? 'git diff failed' };
+    return {
+      diff: '',
+      error: (e as Error).message.split('\n')[0] ?? 'git diff failed',
+    };
   }
 }
 
@@ -788,7 +822,9 @@ export function workspaceTools(): ToolSpec[] {
       description:
         'Put the files bench.lock `kept` back as they were locked (paths inside the workspace only): { restored }.',
       outputs: ['restored'],
-      run: async (args, ctx) => ({ restored: await restoreFiles(ctx, stringList(args.kept)) }),
+      run: async (args, ctx) => ({
+        restored: await restoreFiles(ctx, stringList(args.kept)),
+      }),
     },
     {
       name: 'bench.profile',
@@ -815,7 +851,13 @@ export function workspaceTools(): ToolSpec[] {
         const pr = ctx.pr;
         if (!pr) return { number: 0, base: '', files: [], paths: [], error: '' };
         return 'error' in pr
-          ? { number: pr.number, base: '', files: [], paths: [], error: pr.error }
+          ? {
+              number: pr.number,
+              base: '',
+              files: [],
+              paths: [],
+              error: pr.error,
+            }
           : {
               number: pr.number,
               base: pr.base,

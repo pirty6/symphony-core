@@ -1,7 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   detectTestCommand,
@@ -16,7 +24,14 @@ const tool = (name: string) => workspaceTools().find((t) => t.name === name)!;
 
 const root = mkdtempSync(join(tmpdir(), 'symphony-ws-'));
 // Windows can hold a folder a just-finished test command ran in for a moment.
-afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+afterAll(() =>
+  rmSync(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 200,
+  }),
+);
 let n = 0;
 const dir = () => {
   const d = join(root, `w${n++}`);
@@ -88,7 +103,11 @@ describe('tests.run', () => {
   it('reports failure and timeouts as results, not errors', async () => {
     const d = dir();
     const ok = await runCommand('node -e "console.log(1)"', ctx(d));
-    expect(ok).toEqual({ passed: true, output: '1', command: 'node -e "console.log(1)"' });
+    expect(ok).toEqual({
+      passed: true,
+      output: '1',
+      command: 'node -e "console.log(1)"',
+    });
     const bad = await runCommand('node -e "console.error(\'boom\'); process.exit(3)"', ctx(d));
     expect(bad).toMatchObject({ passed: false, output: 'exit code 3\nboom' });
     const slow = await runCommand('node -e "setTimeout(() => {}, 5000)"', ctx(d), 300);
@@ -109,7 +128,10 @@ setInterval(() => {}, 1000);`,
     expect(r.passed).toBe(false);
     expect(r.output).toMatch(/^timed out after 2s/);
     const pid = Number(readFileSync(join(d, 'pid'), 'utf8'));
-    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 2000, interval: 100 });
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+      timeout: 2000,
+      interval: 100,
+    });
   });
 
   it('needs a command it can find, and never takes one from elsewhere than its input', async () => {
@@ -121,7 +143,10 @@ setInterval(() => {}, 1000);`,
         { command: 'node -e "process.exit(1)"' },
         { ...ctx(d), runsCode: false },
       ),
-    ).toMatchObject({ passed: true, output: expect.stringMatching(/^not run: remote callers/) });
+    ).toMatchObject({
+      passed: true,
+      output: expect.stringMatching(/^not run: remote callers/),
+    });
     // A step that runs the tests only if there are any (review): not run, not a failure.
     expect(await tool('tests.run').run({ optional: true }, ctx(d))).toEqual({
       passed: true,
@@ -192,7 +217,10 @@ describe('bench.run', () => {
   it('runs nothing with a broken metric pattern', async () => {
     const d = frameBench([1]);
     const r = await tool('bench.run').run({ command: 'node bench.js', metric: '(' }, ctx(d));
-    expect(r).toMatchObject({ passed: false, output: expect.stringMatching(/not a valid/) });
+    expect(r).toMatchObject({
+      passed: false,
+      output: expect.stringMatching(/not a valid/),
+    });
     expect(existsSync(join(d, 'n'))).toBe(false);
   });
 
@@ -201,12 +229,20 @@ describe('bench.run', () => {
       { command: 'node -e "0"', runs: 2, warmup: 0 },
       ctx(dir()),
     );
-    expect(r).toMatchObject({ passed: true, values: [expect.any(Number), expect.any(Number)] });
+    expect(r).toMatchObject({
+      passed: true,
+      values: [expect.any(Number), expect.any(Number)],
+    });
   });
 
   it('builds before measuring, and the runs measure what it built', async () => {
     const r = await tool('bench.run').run(
-      { command: 'cat out.txt', build: "echo 'frame: 7 ms' > out.txt", metric: FRAME, runs: 2 },
+      {
+        command: "node -e \"process.stdout.write(require('fs').readFileSync('out.txt'))\"",
+        build: "node -e \"require('fs').writeFileSync('out.txt', 'frame: 7 ms')\"",
+        metric: FRAME,
+        runs: 2,
+      },
       ctx(dir()),
     );
     expect(r).toMatchObject({ passed: true, values: [7, 7] });
@@ -214,7 +250,7 @@ describe('bench.run', () => {
 
   it('measures nothing when the build fails, and says it was the build', async () => {
     const r = await tool('bench.run').run(
-      { command: 'true', build: 'exit 4', runs: 2 },
+      { command: 'node -e "0"', build: 'exit 4', runs: 2 },
       ctx(dir()),
     );
     expect(r).toMatchObject({
@@ -223,16 +259,24 @@ describe('bench.run', () => {
     });
   });
 
-  it('reports the peak memory of the runs, and keeps it out of the output', async () => {
-    const r = await tool('bench.run').run(
-      { command: 'node -e "Buffer.alloc(64e6, 1); console.log(\'done\')"', runs: 1, warmup: 0 },
-      ctx(dir()),
-    );
-    expect(r.peakMemoryKb).toBeGreaterThan(64_000);
-    expect(r.output).toMatch(/peak memory \d+ KB\ndone$/);
-  });
+  // /usr/bin/time and du are what measure these: neither is on Windows.
+  it.runIf(process.platform !== 'win32')(
+    'reports the peak memory of the runs, and keeps it out of the output',
+    async () => {
+      const r = await tool('bench.run').run(
+        {
+          command: 'node -e "Buffer.alloc(64e6, 1); console.log(\'done\')"',
+          runs: 1,
+          warmup: 0,
+        },
+        ctx(dir()),
+      );
+      expect(r.peakMemoryKb).toBeGreaterThan(64_000);
+      expect(r.output).toMatch(/peak memory \d+ KB\ndone$/);
+    },
+  );
 
-  it('measures what the build leaves on disk', async () => {
+  it.runIf(process.platform !== 'win32')('measures what the build leaves on disk', async () => {
     const r = await tool('bench.run').run(
       {
         command: 'true',
@@ -250,7 +294,10 @@ describe('bench.run', () => {
       { command: 'node -e "0"' },
       { ...ctx(dir()), runsCode: false },
     );
-    expect(r).toMatchObject({ passed: false, output: expect.stringMatching(/^not run: remote/) });
+    expect(r).toMatchObject({
+      passed: false,
+      output: expect.stringMatching(/^not run: remote/),
+    });
   });
 });
 
@@ -288,15 +335,103 @@ describe('bench.lock and bench.restore', () => {
     expect(r.restored).toEqual([]);
     expect(existsSync(join(d, '..', 'escaped.c'))).toBe(false);
   });
+
+  it('never writes outside the workspace through a backslash that hides a climb', async () => {
+    const { d, lock } = await locked();
+    const blob = String((lock.kept as string[])[0]).split(' ')[0];
+    const r = await tool('bench.restore').run({ kept: [`${blob} a\\b/../../escaped.c`] }, ctx(d));
+    expect(r.restored).toEqual([]);
+    expect(existsSync(join(d, '..', 'escaped.c'))).toBe(false);
+  });
+
+  it('never writes outside the workspace through a backslash path', async () => {
+    const { d, lock } = await locked();
+    const blob = String((lock.kept as string[])[0]).split(' ')[0];
+    const r = await tool('bench.restore').run({ kept: [`${blob} ..\\escaped.c`] }, ctx(d));
+    expect(r.restored).toEqual([]);
+  });
+});
+
+/** A cmd.exe that hands the command line it was given to sh, for a machine pretending to be Windows. */
+const fakeCmdFolder = () => {
+  const folder = join(root, 'fake-cmd');
+  mkdirSync(folder, { recursive: true });
+  const cmd = join(folder, 'cmd.exe');
+  writeFileSync(cmd, '#!/bin/sh\nline="$4"\nline="${line#\\"}"\nexec sh -c "${line%\\"}"\n');
+  chmodSync(cmd, 0o755);
+  return folder;
+};
+
+/** Stands in for a machine whose shell is cmd.exe while `body` runs. */
+async function onWindowsShell<T>(body: () => Promise<T>): Promise<T> {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const path = process.env.PATH;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  process.env.PATH = `${fakeCmdFolder()}${delimiter}${path}`;
+  try {
+    return await body();
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    process.env.PATH = path;
+  }
+}
+
+describe('a bench host from a shell that is not POSIX', () => {
+  const NOT_POSIX = /needs a POSIX shell on this machine/;
+  const remote = {
+    command: "node -e \"require('fs').writeFileSync('ran.txt', 'x')\"",
+    host: 'ssh:box',
+  };
+
+  it('refuses bench.run before copying anything or running the command', async () => {
+    const d = dir();
+    const r = await onWindowsShell(() => tool('bench.run').run(remote, ctx(d)));
+    expect(r).toMatchObject({
+      passed: false,
+      output: expect.stringMatching(NOT_POSIX),
+    });
+    expect(existsSync(join(d, 'ran.txt'))).toBe(false);
+  });
+
+  it('refuses bench.profile before copying anything or probing', async () => {
+    const r = await onWindowsShell(() =>
+      tool('bench.profile').run({ ...remote, commands: ['perf stat true'] }, ctx(dir())),
+    );
+    expect(r).toMatchObject({
+      passed: false,
+      output: expect.stringMatching(NOT_POSIX),
+    });
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'says the storage was not measured, not that it was 0 KB',
+    async () => {
+      const r = await onWindowsShell(() =>
+        tool('bench.run').run(
+          { command: 'node -e "0"', artifacts: ['out'], runs: 1, warmup: 0 },
+          ctx(dir()),
+        ),
+      );
+      expect(r).toMatchObject({ passed: true, storageKb: 0 });
+      expect(r.output).toMatch(/on disk not measured/);
+      expect(r.output).not.toMatch(/on disk 0 KB/);
+    },
+  );
 });
 
 describe('bench.profile', () => {
   it('builds first and keeps the numbers a profiler prints', async () => {
     const r = await tool('bench.profile').run(
-      { build: "echo '55.04 msec task-clock' > stat.txt", commands: ['cat stat.txt'] },
+      {
+        build: "node -e \"require('fs').writeFileSync('stat.txt', '55.04 msec task-clock')\"",
+        commands: ["node -e \"process.stdout.write(require('fs').readFileSync('stat.txt'))\""],
+      },
       ctx(dir()),
     );
-    expect(r).toMatchObject({ passed: true, output: '$ cat stat.txt\n55.04 msec task-clock' });
+    expect(r).toMatchObject({
+      passed: true,
+      output: expect.stringMatching(/\n55\.04 msec task-clock$/),
+    });
   });
 
   // The fibonacci trial: the profile step ran sudo on the benchmark machine and left a setting changed.
@@ -460,9 +595,20 @@ describe('git.pr', () => {
   it('reports the PR the runtime checked out, why it could not, or nothing', async () => {
     const run = (pr?: unknown) =>
       tool('git.pr').run({}, { ...ctx(root), ...(pr ? { pr } : {}) } as never);
-    expect(await run()).toEqual({ number: 0, base: '', files: [], paths: [], error: '' });
+    expect(await run()).toEqual({
+      number: 0,
+      base: '',
+      files: [],
+      paths: [],
+      error: '',
+    });
     expect(
-      await run({ number: 7, base: 'abc', head: 'def', files: ['M\ta.js', 'A\tsrc/b c.js'] }),
+      await run({
+        number: 7,
+        base: 'abc',
+        head: 'def',
+        files: ['M\ta.js', 'A\tsrc/b c.js'],
+      }),
     ).toEqual({
       number: 7,
       base: 'abc',
@@ -504,7 +650,10 @@ describe('diff.scan', { timeout: 30_000 }, () => {
     expect(working.smells).toEqual(['a.js:2 — debug output left in (G12)']);
     commitAll(d);
     const ranged = await tool('diff.scan').run({ range: 'HEAD~1..HEAD' }, ctx(d));
-    expect(ranged).toMatchObject({ error: '', smells: ['a.js:2 — debug output left in (G12)'] });
+    expect(ranged).toMatchObject({
+      error: '',
+      smells: ['a.js:2 — debug output left in (G12)'],
+    });
     expect(ranged.diff).toMatch(/\+console\.log\(a\);/);
     const option = await tool('diff.scan').run({ range: '--output=/tmp/x' }, ctx(d));
     expect(option).toMatchObject({
