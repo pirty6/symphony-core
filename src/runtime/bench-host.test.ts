@@ -11,7 +11,15 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { remoteDir, remoteElapsed, shellQuote } from './bench-host.js';
+import {
+  measuredCommand,
+  profilerProbe,
+  remoteBenchRefusal,
+  remoteDir,
+  remoteElapsed,
+  shellQuote,
+  storageProbe,
+} from './bench-host.js';
 import { workspaceTools } from './workspace-tools.js';
 
 const bench = workspaceTools().find((t) => t.name === 'bench.run')!;
@@ -59,6 +67,16 @@ cd "${remote}" && PATH="${remoteBin}:$PATH" exec sh -c "$7"`,
     `n=$(cat "${root}/clock" 2>/dev/null || echo 0); echo $((n + 1)) > "${root}/clock"; echo "\${n}000000000"`,
   );
   script(join(remoteBin, 'nproc'), 'echo 4');
+  // A 4-cpu host without SMT and without boost control, whatever machine runs the tests
+  // (a real Linux host would otherwise leak its own topology and boost state into the tests).
+  script(
+    join(remoteBin, 'cat'),
+    `case "$1" in
+  /sys/devices/system/cpu/cpu3/topology/thread_siblings_list) echo 3;;
+  /sys/devices/system/cpu/cpufreq/boost|/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) exit 1;;
+  *) exec /bin/cat "$@";;
+esac`,
+  );
   // Linux's tools: taskset says which core it pinned to, the others just run what follows.
   script(join(remoteBin, 'taskset'), `echo "$2" > "${pinnedTo}"; shift 2; exec "$@"`);
   script(join(remoteBin, 'setarch'), 'shift 2; exec "$@"');
@@ -92,6 +110,9 @@ afterAll(() => {
  */
 const SPAWNS = { timeout: 30_000 };
 
+/** The fake hosts are /bin/sh scripts, and a bench host is refused from a shell that is not POSIX. */
+const describeOnPosix = describe.runIf(process.platform !== 'win32');
+
 let n = 0;
 function workspace(files: Record<string, string>): string {
   const d = join(root, `w${n++}`);
@@ -122,7 +143,45 @@ describe('remoteElapsed', () => {
   });
 });
 
-describe('bench.run on a codespace', SPAWNS, () => {
+describe('what a POSIX shell is given, and what another shell is', () => {
+  const codespace = { kind: 'codespace', name: 'fix' } as const;
+
+  it('wraps a run under /usr/bin/time on a POSIX shell', () => {
+    expect(measuredCommand('./bench', true)).toMatch(/^if \/usr\/bin\/time .*sh -c '\.\/bench'/);
+  });
+
+  it('leaves a run as it is on a shell that is not POSIX', () => {
+    expect(measuredCommand('node bench.js', false)).toBe('node bench.js');
+  });
+
+  it('sizes the artifacts with du on a POSIX shell', () => {
+    expect(storageProbe(['out'], true)).toMatch(/^du -sk -- 'out' /);
+  });
+
+  it('leaves the storage unmeasured on a shell that is not POSIX', () => {
+    expect(storageProbe(['out'], false)).toBeUndefined();
+  });
+
+  it('probes the POSIX profilers on a POSIX shell', () => {
+    expect(profilerProbe(true)).toMatch(/^printf 'profilers:'; for t in perf /);
+  });
+
+  it('reports no profilers and paranoid n/a on a shell that is not POSIX', () => {
+    expect(profilerProbe(false)).toBe('echo profilers:& echo perf_event_paranoid=n/a');
+  });
+
+  it('refuses a bench host from a shell that is not POSIX, saying why', () => {
+    expect(remoteBenchRefusal(false, codespace)).toMatch(
+      /^codespace fix: a bench host needs a POSIX shell on this machine \(Linux, macOS or WSL\)/,
+    );
+  });
+
+  it('allows a bench host from a POSIX shell', () => {
+    expect(remoteBenchRefusal(true, codespace)).toBeUndefined();
+  });
+});
+
+describeOnPosix('bench.run on a codespace', SPAWNS, () => {
   it('plays the copied workspace there and reads the metric it prints', async () => {
     const d = workspace({ 'bench.sh': "echo 'frame: 12.5 ms'" });
     const r = await bench.run(
@@ -210,7 +269,7 @@ echo 'frame: 1 ms'`,
   });
 });
 
-describe('bench.run on a machine on the local network', SPAWNS, () => {
+describeOnPosix('bench.run on a machine on the local network', SPAWNS, () => {
   it('plays the copied workspace there over ssh', async () => {
     const d = workspace({ 'bench.sh': "echo 'frame: 9.5 ms'" });
     const r = await bench.run(
@@ -280,7 +339,7 @@ echo 'frame: 1 ms'`,
   });
 });
 
-describe('bench.run kept apart from other work on the host', SPAWNS, () => {
+describeOnPosix('bench.run kept apart from other work on the host', SPAWNS, () => {
   const play = (args: Record<string, unknown>) =>
     bench.run({ runs: 1, warmup: 0, host: 'ssh:tenstorrent', ...args }, ctx(workspace({})));
 

@@ -54,6 +54,30 @@ export function parseHost(spec: string): RemoteHost | string {
 
 export const describeHost = (host: RemoteHost): string => `${host.kind} ${host.name}`;
 
+/** A run to play on a shell that is POSIX or not: only a POSIX one can be wrapped to report memory. */
+export const measuredCommand = (command: string, posix: boolean): string =>
+  posix ? withPeakMemory(command) : command;
+
+/** The size probe for `paths`, or undefined where the shell has no du: unmeasured, not 0. */
+export const storageProbe = (paths: readonly string[], posix: boolean): string | undefined =>
+  posix ? storageCommand(paths) : undefined;
+
+/** Which profilers the machine has, and whether perf is open to the run's user. */
+const POSIX_PROFILER_PROBE = `printf 'profilers:'; for t in perf valgrind gprof py-spy xctrace sample; do command -v $t >/dev/null 2>&1 && printf ' %s' $t; done; echo; echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo n/a)"`;
+
+/** The probe, or on a shell that is not POSIX one that parses there and finds nothing. */
+export const profilerProbe = (posix: boolean): string =>
+  posix ? POSIX_PROFILER_PROBE : 'echo profilers:& echo perf_event_paranoid=n/a';
+
+/**
+ * Why a bench host cannot be reached from this machine's shell, or undefined when it can:
+ * the copy pipeline, the quoting and the environment assignments are all POSIX shell.
+ */
+export function remoteBenchRefusal(posix: boolean, host: RemoteHost): string | undefined {
+  if (posix) return undefined;
+  return `${describeHost(host)}: a bench host needs a POSIX shell on this machine (Linux, macOS or WSL), and this shell is not one`;
+}
+
 /** Where the workspace lives on the host, under its home folder: one per workspace. */
 export const remoteDir = (workspace: string): string =>
   `symphony-bench/${createHash('sha256').update(workspace).digest('hex').slice(0, 12)}`;
