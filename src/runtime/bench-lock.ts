@@ -5,7 +5,7 @@
  */
 import { execFile } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, normalize } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import type { ToolContext } from './tools.js';
 
@@ -14,14 +14,30 @@ const run = promisify(execFile);
 /** A kept file that did not exist when it was kept: restoring it removes it. */
 const ABSENT = 'absent';
 
-/** Only paths inside the workspace: a kept list from elsewhere cannot write outside it. */
-function insideWorkspace(path: string): boolean {
-  const clean = normalize(path);
-  return !isAbsolute(clean) && clean !== '..' && !clean.startsWith(`..${'/'}`);
+const DRIVE_PREFIX = /^[A-Za-z]:/;
+
+const climbsOut = (normalized: string): boolean =>
+  normalized === '..' || normalized.startsWith('../');
+
+/**
+ * Only paths inside the workspace: a kept list from elsewhere cannot write outside it.
+ * The path is judged as every OS would read it (a backslash is a separator on Windows and a
+ * name character elsewhere), so it stays inside whichever OS joins it to the workspace.
+ */
+export function insideWorkspace(path: string): boolean {
+  if (posix.isAbsolute(path) || win32.isAbsolute(path) || DRIVE_PREFIX.test(path)) return false;
+  const readings = [
+    posix.normalize(path),
+    posix.normalize(path.replaceAll('\\', '/')),
+    win32.normalize(path).replaceAll('\\', '/'),
+  ];
+  return !readings.some(climbsOut);
 }
 
 async function keepOne(ctx: ToolContext, path: string): Promise<string> {
-  const blob = await run('git', ['hash-object', '-w', '--', path], { cwd: ctx.workspace }).then(
+  const blob = await run('git', ['hash-object', '-w', '--', path], {
+    cwd: ctx.workspace,
+  }).then(
     (r) => r.stdout.trim(),
     () => ABSENT,
   );
