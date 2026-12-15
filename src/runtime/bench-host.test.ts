@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -13,12 +13,16 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   measuredCommand,
+  noPushEnv,
+  noPushEnvironment,
   profilerProbe,
   remoteBenchRefusal,
   remoteDir,
   remoteElapsed,
   shellQuote,
   storageProbe,
+  syncCommand,
+  withoutPrivilegeGain,
 } from './bench-host.js';
 import { workspaceTools } from './workspace-tools.js';
 
@@ -36,6 +40,8 @@ const sudoLog = join(root, 'sudo.log');
 const pinnedTo = join(root, 'pinned');
 /** The seconds the host's own time limit was given for the last run. */
 const limitedTo = join(root, 'limit');
+/** What setpriv was asked to run, one call per line. */
+const setprivLog = join(root, 'setpriv.log');
 
 /** The sudo calls of the last benchmark, in order. */
 const sudoCalls = () => readFileSync(sudoLog, 'utf8').trim().split('\n');
@@ -61,6 +67,17 @@ cd "${remote}" && PATH="${remoteBin}:$PATH" exec sh -c "$6"`,
     `[ "$6" = offline ] && { echo "ssh: connect to host offline: No route to host" >&2; exit 255; }
 cd "${remote}" && PATH="${remoteBin}:$PATH" exec sh -c "$7"`,
   );
+  // tar, except when a test breaks it: FAKE_TAR_FAILS=create (here) or extract (on the host).
+  const realTar = execFileSync('sh', ['-c', 'command -v tar'], {
+    encoding: 'utf8',
+  }).trim();
+  script(
+    join(bin, 'tar'),
+    `case "$FAKE_TAR_FAILS:$*" in
+  create:*-cf*|extract:*-xf*) echo "tar: it broke" >&2; exit 2;;
+esac
+exec "${realTar}" "$@"`,
+  );
   // A clock that moves one second per reading: every remote run takes exactly 1000 ms.
   script(
     join(remoteBin, 'date'),
@@ -81,6 +98,7 @@ esac`,
   script(join(remoteBin, 'taskset'), `echo "$2" > "${pinnedTo}"; shift 2; exec "$@"`);
   script(join(remoteBin, 'setarch'), 'shift 2; exec "$@"');
   script(join(remoteBin, 'flock'), 'exit 0');
+  script(join(remoteBin, 'setpriv'), `echo "$*" >> "${setprivLog}"; shift; exec "$@"`);
   // `timeout -k 5 SECONDS command…`
   script(join(remoteBin, 'timeout'), `echo "$3" > "${limitedTo}"; shift 3; exec "$@"`);
   // Passwordless sudo, unless the test takes it away.
@@ -98,10 +116,16 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   rmSync(sudoLog, { force: true });
+  rmSync(setprivLog, { force: true });
 });
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  rmSync(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 200,
+  });
 });
 
 /**
@@ -121,12 +145,18 @@ function workspace(files: Record<string, string>): string {
   return d;
 }
 
-const ctx = (d: string) => ({ workspace: d, repoRoot: d, signal: new AbortController().signal });
+const ctx = (d: string) => ({
+  workspace: d,
+  repoRoot: d,
+  signal: new AbortController().signal,
+});
 
 describe('shellQuote', () => {
   it('keeps a single quote inside one shell argument', () => {
     expect(
-      execFileSync('sh', ['-c', `printf %s ${shellQuote("it's")}`], { encoding: 'utf8' }),
+      execFileSync('sh', ['-c', `printf %s ${shellQuote("it's")}`], {
+        encoding: 'utf8',
+      }),
     ).toBe("it's");
   });
 });
@@ -143,8 +173,62 @@ describe('remoteElapsed', () => {
   });
 });
 
+describe('syncCommand', () => {
+  const host = { kind: 'ssh', name: 'tenstorrent' } as const;
+
+  it('lets tar speak and stops on its failure, instead of hiding it before the host report', () => {
+    const sync = syncCommand(host, remoteDir('/w'));
+    expect(sync).not.toMatch(/tar -xf[^;]*2>\/dev\/null/);
+    expect(sync).toMatch(/tar -xf - -C [^;]*\|\| exit 1/);
+  });
+});
+
+describe.runIf(process.platform !== 'win32')('withoutPrivilegeGain', () => {
+  it('runs the command as it is, with its output and exit code, where setpriv is missing', () => {
+    const command = withoutPrivilegeGain(`echo "it's $((1 + 1))"; exit 3`, true);
+    const run = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+    expect(run.stdout).toBe("it's 2\n");
+    expect(run.status).toBe(3);
+  });
+});
+
+describe('the environment a profiler command gets', () => {
+  it('leaves the Copilot token out of a local profiler environment', () => {
+    const env = noPushEnvironment({ COPILOT_GITHUB_TOKEN: 'x', PATH: '/bin' });
+    expect(env).not.toHaveProperty('COPILOT_GITHUB_TOKEN');
+    expect(env.PATH).toBe('/bin');
+  });
+
+  it('leaves TOKEN out of a local profiler environment', () => {
+    expect(noPushEnvironment({ TOKEN: 'x' })).not.toHaveProperty('TOKEN');
+  });
+
+  it('leaves out a credential whose name is not upper case', () => {
+    expect(noPushEnvironment({ gh_token: 'x' })).not.toHaveProperty('gh_token');
+  });
+
+  it('drops a lowercase copy of a git setting it sets', () => {
+    const env = noPushEnvironment({ git_config_count: '0' });
+    expect(env).not.toHaveProperty('git_config_count');
+    expect(env.GIT_CONFIG_COUNT).toBeDefined();
+  });
+
+  it('unsets the Copilot token and TOKEN on the host', () => {
+    expect(noPushEnv()).toContain('-u COPILOT_GITHUB_TOKEN');
+    expect(noPushEnv()).toContain('-u TOKEN ');
+  });
+});
+
 describe('what a POSIX shell is given, and what another shell is', () => {
   const codespace = { kind: 'codespace', name: 'fix' } as const;
+
+  it('leaves a profiler command as it is on a shell that is not POSIX', () => {
+    expect(withoutPrivilegeGain('node p.js', false)).toBe('node p.js');
+  });
+
+  it('forbids privilege gain for a profiler command on a POSIX shell', () => {
+    expect(withoutPrivilegeGain('node p.js', true)).toMatch(/setpriv --no-new-privs/);
+  });
 
   it('wraps a run under /usr/bin/time on a POSIX shell', () => {
     expect(measuredCommand('./bench', true)).toMatch(/^if \/usr\/bin\/time .*sh -c '\.\/bench'/);
@@ -185,10 +269,19 @@ describeOnPosix('bench.run on a codespace', SPAWNS, () => {
   it('plays the copied workspace there and reads the metric it prints', async () => {
     const d = workspace({ 'bench.sh': "echo 'frame: 12.5 ms'" });
     const r = await bench.run(
-      { command: 'sh bench.sh', metric: 'frame: ([\\d.]+) ms', runs: 3, host: 'codespace:vm' },
+      {
+        command: 'sh bench.sh',
+        metric: 'frame: ([\\d.]+) ms',
+        runs: 3,
+        host: 'codespace:vm',
+      },
       ctx(d),
     );
-    expect(r).toMatchObject({ passed: true, value: 12.5, values: [12.5, 12.5, 12.5] });
+    expect(r).toMatchObject({
+      passed: true,
+      value: 12.5,
+      values: [12.5, 12.5, 12.5],
+    });
     expect(r.output).toMatch(
       /^3 runs on codespace vm: 4 cores, .* pinned to that core alone: median 12.5/,
     );
@@ -211,6 +304,19 @@ describeOnPosix('bench.run on a codespace', SPAWNS, () => {
     await bench.run({ command: 'true', runs: 1, host: 'codespace:vm' }, ctx(d));
     expect(existsSync(join(remote, remoteDir(d), 'fib.c'))).toBe(true);
     expect(existsSync(join(remote, remoteDir(d), 'build'))).toBe(false);
+  });
+
+  it('copies the rest when a tracked file was deleted from the working tree', async () => {
+    const d = workspace({ 'kept.c': 'int k;', 'gone.c': 'int g;' });
+    execFileSync('git', ['add', '.'], { cwd: d });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x'], {
+      cwd: d,
+    });
+    rmSync(join(d, 'gone.c'));
+    const r = await bench.run({ command: 'true', runs: 1, host: 'codespace:vm' }, ctx(d));
+    expect(r).toMatchObject({ passed: true });
+    expect(existsSync(join(remote, remoteDir(d), 'kept.c'))).toBe(true);
+    expect(existsSync(join(remote, remoteDir(d), 'gone.c'))).toBe(false);
   });
 
   it('copies files only, never the git repository', async () => {
@@ -241,7 +347,9 @@ echo 'frame: 1 ms'`,
 
   it('plays without the GitHub token the codespace holds', async () => {
     vi.stubEnv('GITHUB_TOKEN', 'ghs_secret');
-    const d = workspace({ 'token.sh': `echo "token=\${GITHUB_TOKEN:-none}"; echo 'frame: 1 ms'` });
+    const d = workspace({
+      'token.sh': `echo "token=\${GITHUB_TOKEN:-none}"; echo 'frame: 1 ms'`,
+    });
     const r = await bench.run(
       {
         command: 'sh token.sh',
@@ -263,6 +371,29 @@ echo 'frame: 1 ms'`,
     });
   });
 
+  it('refuses to measure when tar fails on the host, and keeps the last good copy', async () => {
+    const d = workspace({ 'a.txt': 'one' });
+    await bench.run({ command: 'true', runs: 1, host: 'codespace:vm' }, ctx(d));
+    vi.stubEnv('FAKE_TAR_FAILS', 'extract');
+    const r = await bench.run({ command: 'true', runs: 1, host: 'codespace:vm' }, ctx(d));
+    expect(r).toMatchObject({ passed: false });
+    expect(r.output).toMatch(
+      /^copying the workspace to codespace vm: exit code 1\n.*tar: it broke/s,
+    );
+    expect(existsSync(join(remote, remoteDir(d), 'a.txt'))).toBe(true);
+  });
+
+  it('refuses to measure when the archive cannot be built here, sending nothing', async () => {
+    vi.stubEnv('FAKE_TAR_FAILS', 'create');
+    const d = workspace({ 'a.txt': 'one' });
+    const r = await bench.run({ command: 'true', runs: 1, host: 'codespace:vm' }, ctx(d));
+    expect(r).toMatchObject({ passed: false });
+    expect(r.output).toMatch(
+      /^copying the workspace to codespace vm: exit code 2\n.*tar: it broke/s,
+    );
+    expect(existsSync(join(remote, remoteDir(d)))).toBe(false);
+  });
+
   it('names the codespace it could not copy the workspace to', async () => {
     const r = await bench.run({ command: 'true', host: 'codespace:missing' }, ctx(workspace({})));
     expect(r.output).toMatch(/^copying the workspace to codespace missing: exit code 1/);
@@ -273,7 +404,12 @@ describeOnPosix('bench.run on a machine on the local network', SPAWNS, () => {
   it('plays the copied workspace there over ssh', async () => {
     const d = workspace({ 'bench.sh': "echo 'frame: 9.5 ms'" });
     const r = await bench.run(
-      { command: 'sh bench.sh', metric: 'frame: ([\\d.]+) ms', runs: 2, host: 'ssh:tenstorrent' },
+      {
+        command: 'sh bench.sh',
+        metric: 'frame: ([\\d.]+) ms',
+        runs: 2,
+        host: 'ssh:tenstorrent',
+      },
       ctx(d),
     );
     expect(r).toMatchObject({ passed: true, value: 9.5 });
@@ -388,11 +524,24 @@ describeOnPosix('bench.run kept apart from other work on the host', SPAWNS, () =
 
   it('profiles on the host kept apart the same way, and gives the core back', async () => {
     const r = await profile.run(
-      { commands: ["echo 'fibonacci 99.9%'"], host: 'ssh:tenstorrent', reserveCore: true },
+      {
+        commands: ["echo 'fibonacci 99.9%'"],
+        host: 'ssh:tenstorrent',
+        reserveCore: true,
+      },
       ctx(workspace({})),
     );
     expect(r.output).toBe("$ echo 'fibonacci 99.9%'\nfibonacci 99.9%");
     expect(sudoCalls().at(-1)).toMatch(/AllowedCPUs=$/);
+  });
+
+  it('profiles where the kernel forbids gaining privileges, and benchmarks without that', async () => {
+    await play({ command: 'true' });
+    expect(existsSync(setprivLog) ? readFileSync(setprivLog, 'utf8') : '').not.toMatch(
+      /^--no-new-privs timeout/m,
+    );
+    await profile.run({ commands: ['true'], host: 'ssh:tenstorrent' }, ctx(workspace({})));
+    expect(readFileSync(setprivLog, 'utf8')).toMatch(/^--no-new-privs timeout/m);
   });
 
   it('says how the run was kept apart with the result', async () => {

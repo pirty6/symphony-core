@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   detectTestCommand,
   normalizeOutput,
@@ -19,6 +19,8 @@ import {
   workspaceDiff,
   workspaceTools,
 } from './workspace-tools.js';
+
+afterEach(() => vi.unstubAllEnvs());
 
 const tool = (name: string) => workspaceTools().find((t) => t.name === name)!;
 
@@ -357,7 +359,10 @@ const fakeCmdFolder = () => {
   const folder = join(root, 'fake-cmd');
   mkdirSync(folder, { recursive: true });
   const cmd = join(folder, 'cmd.exe');
-  writeFileSync(cmd, '#!/bin/sh\nline="$4"\nline="${line#\\"}"\nexec sh -c "${line%\\"}"\n');
+  writeFileSync(
+    cmd,
+    '#!/bin/sh\nline="$4"\nline="${line#\\"}"\nline="${line%\\"}"\n[ -z "$SYMPHONY_FAKE_CMD_LOG" ] || printf %s "$line" > "$SYMPHONY_FAKE_CMD_LOG"\nexec sh -c "$line"\n',
+  );
   chmodSync(cmd, 0o755);
   return folder;
 };
@@ -446,6 +451,95 @@ describe('bench.profile', () => {
       output: expect.stringMatching(/^refused: .*sudo perf stat/),
     });
     expect(existsSync(join(d, 'ran'))).toBe(false);
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'refuses a profiler command that names sudo or a network tool in a way a plain match misses',
+    async () => {
+      const d = dir();
+      const disguised = [
+        'env sudo true',
+        'echo $(sudo true)',
+        'echo `sudo true`',
+        '/usr/bin/sudo true',
+        'echo x;\tsudo true',
+        'echo true | xargs sudo',
+        'gh auth token',
+        'git -C . push origin main',
+        'curl https://example.com',
+      ];
+      for (const command of disguised) {
+        const r = await tool('bench.profile').run({ commands: [command, 'touch ran'] }, ctx(d));
+        expect(r, command).toMatchObject({ passed: false });
+        expect(r.output, command).toMatch(/^refused: /);
+      }
+      expect(existsSync(join(d, 'ran'))).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'runs a profiler command without the credentials of the person running Symphony',
+    async () => {
+      vi.stubEnv('GH_TOKEN', 'secret-token');
+      vi.stubEnv('SSH_AUTH_SOCK', '/tmp/secret-agent.sock');
+      const r = await tool('bench.profile').run(
+        {
+          commands: [
+            'printf "token=[%s] agent=[%s] gh=[%s]" "$GH_TOKEN" "$SSH_AUTH_SOCK" "$GH_CONFIG_DIR"',
+          ],
+        },
+        ctx(dir()),
+      );
+      expect(r.output).toContain('token=[] agent=[] gh=[/nonexistent/symphony-no-gh]');
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'runs a profiler command without the Copilot token',
+    async () => {
+      vi.stubEnv('COPILOT_GITHUB_TOKEN', 'secret-token');
+      const r = await tool('bench.profile').run(
+        { commands: ['printf "token=[%s]" "$COPILOT_GITHUB_TOKEN"'] },
+        ctx(dir()),
+      );
+      expect(r.output).toContain('token=[]');
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')('runs a profiler command without TOKEN', async () => {
+    vi.stubEnv('TOKEN', 'secret-token');
+    const r = await tool('bench.profile').run(
+      { commands: ['printf "token=[%s]" "$TOKEN"'] },
+      ctx(dir()),
+    );
+    expect(r.output).toContain('token=[]');
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'runs a local profiler command through cmd.exe as it was written',
+    async () => {
+      const log = join(root, `cmd-line-${n++}.txt`);
+      vi.stubEnv('SYMPHONY_FAKE_CMD_LOG', log);
+      const command = 'node -e "process.stdout.write(\'profiled\')"';
+      const r = await onWindowsShell(() =>
+        tool('bench.profile').run({ commands: [command] }, ctx(dir())),
+      );
+      expect(r).toMatchObject({ passed: true, output: expect.stringContaining('profiled') });
+      expect(readFileSync(log, 'utf8')).toBe(command);
+    },
+  );
+
+  it('still runs the benchmark itself with the environment it was given', async () => {
+    vi.stubEnv('SYMPHONY_TEST_TOKEN', 'kept');
+    const r = await tool('bench.run').run(
+      {
+        command: `node -e "process.stdout.write('v: ' + process.env.SYMPHONY_TEST_TOKEN)"`,
+        runs: 1,
+        warmup: 0,
+      },
+      ctx(dir()),
+    );
+    expect(r).toMatchObject({ passed: true, output: expect.stringContaining('v: kept') });
   });
 
   it('refuses a profiler command that would reach another machine by itself', async () => {
