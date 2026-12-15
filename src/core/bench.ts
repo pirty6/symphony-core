@@ -32,10 +32,14 @@ export interface Reading {
 export const WALL_CLOCK_RESOLUTION = 0.1;
 
 /**
- * Commands that would act with more rights than the run's, or on another machine by
- * themselves: the engine alone reaches the benchmark host, and nothing runs as root.
+ * Commands that would act with more rights than the run's, or on another machine or GitHub by
+ * themselves: the engine alone reaches the benchmark host, and nothing runs as root. This is
+ * an early, friendly refusal of what an AI wrote, not a boundary: whatever it misses still
+ * runs without credentials (noPushEnv). A program counts wherever it is named: after a space,
+ * tab, quote, `$(`, backtick or slash (`env sudo`, `/usr/bin/sudo`, `xargs sudo`).
  */
-export const PRIVILEGED_COMMAND = '(^|[;&|( ])(sudo|doas|su|pkexec|ssh|scp|rsync)( |$)';
+export const PRIVILEGED_COMMAND =
+  '(^|[^A-Za-z0-9_.-])(sudo|doas|su|pkexec|ssh|scp|rsync|gh|curl|wget|nc|ncat|git[^;&|]* push)($|[^A-Za-z0-9_.=-])';
 
 /**
  * The number `pattern` finds in `output`, from its last match (a benchmark prints its
@@ -61,7 +65,10 @@ export function readingFrom(output: string, pattern: string): Reading | undefine
   if (!number) return undefined;
   const decimals = number[1]?.length ?? 0;
   const exponent = Number(number[2] ?? 0);
-  return { value: Number(number[0]), resolution: Number(`1e${exponent - decimals}`) };
+  return {
+    value: Number(number[0]),
+    resolution: Number(`1e${exponent - decimals}`),
+  };
 }
 
 /** Printed by GNU time (Linux) after a run: its peak memory, in KB. */
@@ -88,11 +95,17 @@ export interface Measured {
 export function peakMemoryFrom(raw: string): Measured {
   const gnu = GNU_PEAK.exec(raw);
   if (gnu)
-    return { raw: raw.replace(GNU_PEAK, '').replace(GNU_EXIT, '').trim(), peakKb: Number(gnu[1]) };
+    return {
+      raw: raw.replace(GNU_PEAK, '').replace(GNU_EXIT, '').trim(),
+      peakKb: Number(gnu[1]),
+    };
   const bsd = BSD_REPORT.exec(raw);
   const bytes = bsd && BSD_PEAK.exec(bsd[0]);
   if (!bytes) return { raw };
-  return { raw: raw.replace(BSD_REPORT, '').trim(), peakKb: Math.round(Number(bytes[1]) / 1024) };
+  return {
+    raw: raw.replace(BSD_REPORT, '').trim(),
+    peakKb: Math.round(Number(bytes[1]) / 1024),
+  };
 }
 
 /** The on-disk size measured after the runs, in KB, or undefined when it was not printed. */

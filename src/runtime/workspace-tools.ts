@@ -2,7 +2,10 @@
  * Workspace tools for patterns that change code: the engine runs the tests
  * and reads the diff itself, so "tests passed" and "nothing changed" are
  * facts, not an AI's report. Commands come from the run inputs or the
- * project's own test script, never from the AI.
+ * project's own test script, never from the AI, except the profilers' commands:
+ * an AI plans those, so they run without credentials and are refused when they
+ * would escalate or reach another machine. Without setpriv (macOS), the refusal and the scrubbed
+ * environment are the only controls: files on disk (ssh keys, stored logins) are not hidden.
  */
 import {
   metricFrom,
@@ -21,6 +24,7 @@ import { keepFiles, restoreFiles } from './bench-lock.js';
 import { checkCitations } from './evidence.js';
 import {
   describeHost,
+  noPushEnvironment,
   parseHost,
   remoteDir,
   remoteElapsed,
@@ -30,9 +34,11 @@ import {
   remoteBenchRefusal,
   storageProbe,
   syncCommand,
+  withoutPrivilegeGain,
   buildCommandOn,
   type Isolation,
   type RemoteHost,
+  type RemoteRun,
 } from './bench-host.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -164,7 +170,12 @@ type Execution = {
   readonly elapsedMs: number;
 };
 
-function execute(command: string, ctx: ToolContext, timeoutMs: number): Promise<Execution> {
+function execute(
+  command: string,
+  ctx: ToolContext,
+  timeoutMs: number,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Promise<Execution> {
   return new Promise((resolve, reject) => {
     if (ctx.signal.aborted) {
       reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
@@ -177,7 +188,7 @@ function execute(command: string, ctx: ToolContext, timeoutMs: number): Promise<
       // Its own process group, so a timeout can kill the group (POSIX).
       detached: process.platform !== 'win32',
       windowsHide: true,
-      env: { ...process.env, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' },
+      env: { ...baseEnv, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' },
     });
     let out = '';
     const take = (b: Buffer) => {
@@ -321,6 +332,8 @@ type BenchHost = {
   readonly build: () => Promise<Execution>;
   /** Runs a command there, kept apart from the host's other work as the plan says. */
   readonly play: (command: string) => Promise<Execution>;
+  /** Runs a command an AI planned: with no credential to act as the person (noPushEnv). */
+  readonly playProfiler: (command: string) => Promise<Execution>;
 };
 
 const localHost = (plan: BenchPlan, ctx: ToolContext): BenchHost => ({
@@ -328,6 +341,13 @@ const localHost = (plan: BenchPlan, ctx: ToolContext): BenchHost => ({
   label: `this machine: ${cpus().length} cores, load ${loadavg()[0]!.toFixed(1)}`,
   build: () => execute(plan.build, ctx, plan.timeoutMs),
   play: (command) => execute(command, ctx, plan.timeoutMs),
+  playProfiler: (command) =>
+    execute(
+      withoutPrivilegeGain(command, localShellIsPosix()),
+      ctx,
+      plan.timeoutMs,
+      noPushEnvironment(process.env),
+    ),
 });
 
 const ISOLATION_LABEL: Readonly<Record<Isolation, string>> = {
@@ -345,24 +365,34 @@ async function remoteHost(
   const sync = await execute(syncCommand(host, dir), ctx, plan.timeoutMs);
   if (sync.failure)
     return `copying the workspace to ${describeHost(host)}: ${sync.failure}\n${normalizeOutput(sync.raw)}`.trim();
+  const playOn = async (
+    command: string,
+    limits: Pick<RemoteRun, 'withoutPrivilegeGain'>,
+  ): Promise<Execution> => {
+    const run = await execute(
+      runCommandOn(host, dir, { ...plan, command, ...limits }),
+      ctx,
+      plan.timeoutMs,
+    );
+    const timed = remoteElapsed(run.raw);
+    if (timed.elapsedMs === undefined)
+      return {
+        ...run,
+        failure: run.failure || `${describeHost(host)} did not report how long it took`,
+      };
+    return {
+      failure: run.failure,
+      raw: timed.raw,
+      elapsedMs: timed.elapsedMs,
+    };
+  };
   return {
     posix: true,
     label: `${describeHost(host)}: ${sync.raw.trim().split('\n').at(-1)!.trim()}, ${ISOLATION_LABEL[plan.isolation]}`,
     build: () => execute(buildCommandOn(host, dir, plan), ctx, plan.timeoutMs),
-    play: async (command) => {
-      const run = await execute(runCommandOn(host, dir, { ...plan, command }), ctx, plan.timeoutMs);
-      const timed = remoteElapsed(run.raw);
-      if (timed.elapsedMs === undefined)
-        return {
-          ...run,
-          failure: run.failure || `${describeHost(host)} did not report how long it took`,
-        };
-      return {
-        failure: run.failure,
-        raw: timed.raw,
-        elapsedMs: timed.elapsedMs,
-      };
-    },
+    play: (command) => playOn(command, {}),
+    // Every command on a host already runs under noPushEnv.
+    playProfiler: (command) => playOn(command, { withoutPrivilegeGain: true }),
   };
 }
 
@@ -505,9 +535,10 @@ function profileSection(command: string, run: Execution, workspace: string): str
 /**
  * Profile where the benchmark is measured, the way it is measured: on the same machine, the
  * same build, kept apart the same way (lock, core, no push, time limit). The commands run with
- * the run's own rights: one that would use sudo or reach another machine is refused, since
- * only the engine reaches the host and nothing changes the machine's settings. With no
- * commands it only says which profilers the machine has.
+ * the run's own rights, minus its credentials and, where the kernel allows, the means to gain
+ * privileges: one that would use sudo or reach another machine is refused, since only the
+ * engine reaches the host and nothing changes the machine's settings. With no commands it
+ * only says which profilers the machine has.
  */
 export async function runProfile(
   args: Readonly<Record<string, unknown>>,
@@ -532,7 +563,7 @@ export async function runProfile(
   const sections: string[] = [];
   let passed = true;
   for (const command of commands) {
-    const run = await host.play(command);
+    const run = await host.playProfiler(command);
     passed &&= !run.failure;
     sections.push(profileSection(command, run, ctx.workspace));
   }

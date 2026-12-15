@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import { PEAK_MEMORY_MARK, STORAGE_MARK } from '../core/bench.js';
+import { CREDENTIAL_VARS, isCredentialVar } from './signins.js';
 
 /** Printed after each remote run: its wall-clock nanoseconds, measured over there. */
 const ELAPSED_MARK = '__SYMPHONY_ELAPSED_NS=';
@@ -128,29 +129,57 @@ const RESERVE = [
 ].join('; ');
 
 /**
+ * Keeps, from the NUL-separated paths read on stdin, those that still exist: git lists a
+ * tracked file deleted from the working tree, and tar stops on a path it cannot read.
+ */
+const KEEP_EXISTING = shellQuote(
+  `for f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\\0' "$f"; fi; done`,
+);
+
+/**
  * Copy the workspace as it is now (tracked and new files, not ignored ones) into a fresh
  * folder on the host; prints how the host is set up (cores, load, clocks), as the last line.
+ * It fails, with the reason, unless the whole copy arrived: the archive is built here before
+ * anything is sent (so a git or tar failure here is seen), and the host unpacks it beside the
+ * folder and swaps it in only when tar succeeded, once no benchmark is playing there.
  */
 export function syncCommand(host: RemoteHost, dir: string): string {
-  const unpack = `rm -rf ${shellQuote(dir)} && mkdir -p ${shellQuote(dir)} && tar -xf - -C ${shellQuote(dir)} 2>/dev/null; ${DESCRIBE_HOST}`;
-  return `git ls-files -z -co --exclude-standard | COPYFILE_DISABLE=1 tar --null -T - -cf - | ${onHost(host, unpack)}`;
+  const incoming = shellQuote(`${dir}.incoming`);
+  const unpack = [
+    LOCK,
+    `rm -rf ${incoming} && mkdir -p ${incoming} && tar -xf - -C ${incoming} || exit 1`,
+    `rm -rf ${shellQuote(dir)} && mv ${incoming} ${shellQuote(dir)} || exit 1`,
+    DESCRIBE_HOST,
+  ].join('; ');
+  return [
+    `listed=$(mktemp) && list=$(mktemp) && archive=$(mktemp) || exit 1`,
+    `trap 'rm -f "$listed" "$list" "$archive"' EXIT`,
+    `git ls-files -z -co --exclude-standard > "$listed" && xargs -0 sh -c ${KEEP_EXISTING} sh < "$listed" > "$list" && COPYFILE_DISABLE=1 tar --null -T "$list" -cf "$archive" && ${onHost(host, unpack)} < "$archive"`,
+  ].join('; ');
 }
 
-/** What lets a process act as you on GitHub: tokens, the ssh agent, password prompts. */
-const CREDENTIALS = [
-  'GITHUB_TOKEN',
-  'GH_TOKEN',
-  'GH_ENTERPRISE_TOKEN',
-  'GITHUB_ENTERPRISE_TOKEN',
-  'GITHUB_CODESPACE_TOKEN',
-  'SSH_AUTH_SOCK',
-  'GIT_ASKPASS',
-  'SSH_ASKPASS',
-];
 /** Every remote a push could name starts with one of these. */
 const REMOTE_PREFIXES = ['https://', 'http://', 'ssh://', 'git@', 'git://', 'file://'];
 /** No git can reach it: a push rewritten to it fails before any network. */
 const NO_PUSH_URL = 'symphony-no-push://blocked/';
+
+/** The variables set for a benchmark that must not push, as name and value. */
+function noPushSettings(): ReadonlyArray<readonly [string, string]> {
+  const config = [
+    ['credential.helper', ''],
+    ...REMOTE_PREFIXES.map((prefix) => [`url.${NO_PUSH_URL}.pushInsteadOf`, prefix]),
+  ] as const;
+  return [
+    ['GIT_CONFIG_NOSYSTEM', '1'],
+    ['GIT_TERMINAL_PROMPT', '0'],
+    ['GH_CONFIG_DIR', '/nonexistent/symphony-no-gh'],
+    ['GIT_CONFIG_COUNT', String(config.length)],
+    ...config.flatMap(([key, value], i) => [
+      [`GIT_CONFIG_KEY_${i}`, key] as const,
+      [`GIT_CONFIG_VALUE_${i}`, value] as const,
+    ]),
+  ];
+}
 
 /**
  * The environment a benchmark plays in on a host, which is there only to measure: no
@@ -158,22 +187,40 @@ const NO_PUSH_URL = 'symphony-no-push://blocked/';
  * every git push rewritten to a URL that cannot be reached.
  */
 export function noPushEnv(): string {
-  const config = [
-    ['credential.helper', ''],
-    ...REMOTE_PREFIXES.map((prefix) => [`url.${NO_PUSH_URL}.pushInsteadOf`, prefix]),
-  ];
   return [
     'env',
-    ...CREDENTIALS.map((name) => `-u ${name}`),
-    'GIT_CONFIG_NOSYSTEM=1',
-    'GIT_TERMINAL_PROMPT=0',
-    'GH_CONFIG_DIR=/nonexistent/symphony-no-gh',
-    `GIT_CONFIG_COUNT=${config.length}`,
-    ...config.flatMap(([key, value], i) => [
-      `GIT_CONFIG_KEY_${i}=${shellQuote(key!)}`,
-      `GIT_CONFIG_VALUE_${i}=${shellQuote(value!)}`,
-    ]),
+    ...CREDENTIAL_VARS.map((name) => `-u ${name}`),
+    ...noPushSettings().map(([name, value]) => `${name}=${shellQuote(value)}`),
   ].join(' ');
+}
+
+/**
+ * The same environment for a process on this machine: `base` without credentials, no push.
+ * Names are compared in upper case: on Windows a `git_config_count` would shadow the setting.
+ */
+export function noPushEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const settings = noPushSettings();
+  const setNames = new Set(settings.map(([name]) => name));
+  const kept = Object.entries(base).filter(
+    ([name]) => !isCredentialVar(name) && !setNames.has(name.toUpperCase()),
+  );
+  return {
+    ...Object.fromEntries(kept),
+    ...Object.fromEntries(settings),
+  };
+}
+
+/**
+ * Where the kernel can forbid it (Linux's setpriv), a process that can never gain privileges:
+ * sudo and setuid programs stop working below it, whatever the command spells, and passwordless
+ * sudo included. Elsewhere `$nopriv` stays empty and the command runs as it is.
+ */
+const FORBID_PRIVILEGE_GAIN = `nopriv=""; setpriv --no-new-privs true 2>/dev/null && nopriv="setpriv --no-new-privs"`;
+
+/** The command, run where it cannot gain privileges (see FORBID_PRIVILEGE_GAIN). */
+export function withoutPrivilegeGain(command: string, posix: boolean): string {
+  if (!posix) return command;
+  return `${FORBID_PRIVILEGE_GAIN}; $nopriv sh -c ${shellQuote(command)}`;
 }
 
 /** Build the code in the copied workspace, untimed, under the same limits as a run. */
@@ -197,6 +244,8 @@ export interface RemoteRun {
    * run that never ends would keep the core reserved.
    */
   readonly timeoutMs: number;
+  /** For a command an AI planned: it cannot gain privileges, sudo included. */
+  readonly withoutPrivilegeGain?: boolean;
 }
 
 /** Seconds a stopped run gets to end before it is killed. */
@@ -210,13 +259,22 @@ const timeLimit = (run: RemoteRun): string =>
  * says, timed on the host, keeping its exit code, with nothing that could push (noPushEnv).
  */
 export function runCommandOn(host: RemoteHost, dir: string, run: RemoteRun): string {
-  const setUp = [LOCK, PICK_CORE, PIN, ...(run.isolation === 'reserved' ? [RESERVE] : [])];
-  const timed = `cd ${shellQuote(dir)} || exit 1; start=$(date +%s%N); ${noPushEnv()} $pin $norand ${timeLimit(run)} sh -c ${shellQuote(run.command)}; status=$?; end=$(date +%s%N); echo; echo ${ELAPSED_MARK}$((end - start)); exit $status`;
+  const setUp = [
+    LOCK,
+    PICK_CORE,
+    PIN,
+    ...(run.withoutPrivilegeGain ? [FORBID_PRIVILEGE_GAIN] : []),
+    ...(run.isolation === 'reserved' ? [RESERVE] : []),
+  ];
+  const timed = `cd ${shellQuote(dir)} || exit 1; start=$(date +%s%N); ${noPushEnv()} $pin $norand $nopriv ${timeLimit(run)} sh -c ${shellQuote(run.command)}; status=$?; end=$(date +%s%N); echo; echo ${ELAPSED_MARK}$((end - start)); exit $status`;
   return onHost(host, [...setUp, timed].join('; '));
 }
 
 /** The run's own output and its remote wall-clock time; no time if the mark is missing. */
-export function remoteElapsed(raw: string): { readonly raw: string; readonly elapsedMs?: number } {
+export function remoteElapsed(raw: string): {
+  readonly raw: string;
+  readonly elapsedMs?: number;
+} {
   const mark = ELAPSED_LINE.exec(raw);
   if (!mark) return { raw };
   const rest = `${raw.slice(0, mark.index).trimEnd()}\n${raw.slice(mark.index + mark[0].length).trim()}`;
