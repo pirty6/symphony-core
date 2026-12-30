@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import { PEAK_MEMORY_MARK, STORAGE_MARK } from '../core/bench.js';
+import { shellQuote } from '../core/shell.js';
 import { CREDENTIAL_VARS, isCredentialVar } from './signins.js';
 
 /** Printed after each remote run: its wall-clock nanoseconds, measured over there. */
@@ -17,8 +18,8 @@ const ELAPSED_MARK = '__SYMPHONY_ELAPSED_NS=';
  */
 const ELAPSED_LINE = new RegExp(`^${ELAPSED_MARK}(\\d+)[ \\t]*$`, 'm');
 
-/** One argument for a POSIX shell, whatever it contains. */
-export const shellQuote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+/** A POSIX shell argument, whatever it contains: re-exported for callers that already import it here. */
+export { shellQuote };
 
 /**
  * Run `command` under /usr/bin/time so it reports its peak memory: GNU time (Linux) prints
