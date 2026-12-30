@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
 import {
   containerScript,
   describeResults,
@@ -8,11 +12,13 @@ import {
   issueOf,
   judgeTestRuns,
   predictionOf,
+  remoteCommand,
   sampleOf,
   testCommandFor,
   testFilesIn,
   type SweInstance,
 } from './swebench.js';
+import { shellQuote } from './shell.js';
 
 const instance = (id: string, extra: Partial<SweInstance> = {}): SweInstance => ({
   instance_id: id,
@@ -71,10 +77,14 @@ describe('isTestPath', () => {
   });
 });
 
+/** Runs the quoted token through a real POSIX shell and returns what it printed. */
+const roundTrip = (token: string): string =>
+  execFileSync('sh', ['-c', `printf %s ${token}`], { encoding: 'utf8' });
+
 describe('testCommandFor', () => {
   it("runs Django's own runner with dotted labels", () => {
     expect(testCommandFor('django/django', ['tests/queries/test_empty.py'])).toBe(
-      './tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 queries.test_empty',
+      "./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 'queries.test_empty'",
     );
   });
 
@@ -87,6 +97,55 @@ describe('testCommandFor', () => {
   it('runs nothing, and says why, when no test file changed', () => {
     expect(testCommandFor('astropy/astropy', [])).toMatch(/^echo "no test file/);
   });
+
+  const DANGEROUS_PATH = 'tests/$(printf injected)`printf injected`;echo&/test_x.py';
+
+  it.runIf(process.platform !== 'win32')(
+    "escapes a single quote in a pytest path instead of dropping it, so it isn't lost or run",
+    () => {
+      const withQuote = "tests/can't/test_x.py";
+      const command = testCommandFor('astropy/astropy', [withQuote]);
+      const quotedToken = `'tests/can'\\''t/test_x.py'`;
+      expect(command).toBe(`pytest -rA ${quotedToken}`);
+      expect(roundTrip(quotedToken)).toBe(withQuote);
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'quotes a pytest path carrying shell metacharacters so the shell never expands them',
+    () => {
+      const command = testCommandFor('astropy/astropy', [DANGEROUS_PATH]);
+      const quotedToken = shellQuote(DANGEROUS_PATH);
+      expect(command).toBe(`pytest -rA ${quotedToken}`);
+      expect(roundTrip(quotedToken)).toBe(DANGEROUS_PATH);
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'quotes sympy paths with command substitution verbatim',
+    () => {
+      const command = testCommandFor('sympy/sympy', [DANGEROUS_PATH]);
+      const quotedToken = shellQuote(DANGEROUS_PATH);
+      expect(command).toBe(
+        `PYTHONWARNINGS=ignore::UserWarning bin/test -C --verbose ${quotedToken}`,
+      );
+      expect(roundTrip(quotedToken)).toBe(DANGEROUS_PATH);
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'quotes a django label carrying shell metacharacters',
+    () => {
+      const dangerousDjangoFile = 'tests/$(printf injected)/test_x.py';
+      const command = testCommandFor('django/django', [dangerousDjangoFile]);
+      const label = '$(printf injected).test_x';
+      const quotedToken = shellQuote(label);
+      expect(command).toBe(
+        `./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 ${quotedToken}`,
+      );
+      expect(roundTrip(quotedToken)).toBe(label);
+    },
+  );
 });
 
 describe('predictionOf', () => {
@@ -145,6 +204,55 @@ describe('containerScript', () => {
 
   it('applies nothing when there are no changes', () => {
     expect(containerScript('pytest x', false)).not.toContain('git apply');
+  });
+});
+
+describe.runIf(process.platform !== 'win32')('remoteCommand', () => {
+  const workdir = mkdtempSync(join(tmpdir(), 'symphony-remote-'));
+  afterAll(() => rmSync(workdir, { recursive: true, force: true }));
+
+  it("delivers the container script to the container's shell unexpanded by the host shell, even with $(), backticks, quotes and a newline", () => {
+    const marker = join(workdir, 'ran-on-host');
+    const captured = join(workdir, 'captured-script');
+    // A stub docker that writes the exact `bash -lc` argument it received to a file, instead of
+    // running anything: it stands in for the real docker on this test's PATH.
+    const bin = join(workdir, 'bin');
+    mkdirSync(bin);
+    const dockerStub = join(bin, 'docker');
+    writeFileSync(dockerStub, `#!/bin/sh\nprintf '%s' "$7" > ${shellQuote(captured)}\nexit 0\n`);
+    chmodSync(dockerStub, 0o755);
+    // A stub timeout, since the deterministic test host may not have GNU/BSD timeout installed.
+    const timeoutStub = join(bin, 'timeout');
+    writeFileSync(timeoutStub, `#!/bin/sh\nshift\nexec "$@"\n`);
+    chmodSync(timeoutStub, 0o755);
+    const pythonDir = join(workdir, 'swebench4-venv', 'bin');
+    mkdirSync(pythonDir, { recursive: true });
+    writeFileSync(join(pythonDir, 'python'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const dangerousCommand = `pytest ${shellQuote(`tests/$(touch ${marker})\`id\`;ls&/test_x.py`)}\nfake; injected`;
+    const expectedScript = containerScript(dangerousCommand, false);
+    const hostCommand = remoteCommand(
+      'astropy__astropy-1',
+      'astropy/astropy',
+      dangerousCommand,
+      false,
+      '/nonexistent/parse_log.py',
+    );
+
+    execFileSync('sh', ['-c', hostCommand], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: workdir, PATH: `${bin}:${process.env.PATH}` },
+    });
+
+    expect(readFileSync(captured, 'utf8')).toBe(expectedScript);
+    expect(() => readFileSync(marker)).toThrow();
+  });
+
+  it('quotes an image name containing shell syntax', () => {
+    const instanceId = 'repo__repo-$(printf injected)';
+    const command = remoteCommand(instanceId, 'repo/repo', 'true', false, '~/parser.py');
+
+    expect(command).toContain(shellQuote(imageOf(instanceId)));
   });
 });
 

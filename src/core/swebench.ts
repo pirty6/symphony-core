@@ -4,6 +4,7 @@
  * tests inside the issue's own image, and what is submitted for grading.
  */
 import { sha256 } from './hash.js';
+import { shellQuote } from './shell.js';
 
 /** One SWE-bench instance, as the dataset has it. */
 export interface SweInstance {
@@ -28,7 +29,10 @@ export function sampleOf(
   seed: string,
 ): SweInstance[] {
   return instances
-    .map((instance) => ({ instance, key: sha256(`${seed}:${instance.instance_id}`) }))
+    .map((instance) => ({
+      instance,
+      key: sha256(`${seed}:${instance.instance_id}`),
+    }))
     .toSorted((a, b) => a.key.localeCompare(b.key))
     .slice(0, count)
     .map((x) => x.instance);
@@ -65,9 +69,9 @@ const djangoLabel = (path: string): string =>
 export function testCommandFor(repo: string, files: readonly string[]): string {
   if (files.length === 0)
     return 'echo "no test file in the changes: add a test that reproduces the issue"';
-  const quoted = files.map((f) => `'${f.replaceAll("'", '')}'`);
+  const quoted = files.map(shellQuote);
   if (repo === 'django/django')
-    return `./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 ${files.map(djangoLabel).join(' ')}`;
+    return `./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 ${files.map(djangoLabel).map(shellQuote).join(' ')}`;
   if (repo === 'sympy/sympy')
     return `PYTHONWARNINGS=ignore::UserWarning bin/test -C --verbose ${quoted.join(' ')}`;
   // As the official harness: old pytest versions (pytest's own repository) know no newer flags.
@@ -85,6 +89,47 @@ export const testFilesIn = (diff: string): string[] =>
 export function containerScript(command: string, hasChanges: boolean): string {
   const apply = hasChanges ? 'git apply --whitespace=nowarn - && ' : '';
   return `cd /testbed && ${apply}source /opt/miniconda3/bin/activate testbed && ${command}`;
+}
+
+/** Seconds a run gets inside the image before it is killed. */
+export const SWE_TEST_TIMEOUT_S = 900;
+/** Line prefix carrying the parsed test statuses, as JSON. */
+export const SWE_STATUS_MARK = 'SWE-STATUS ';
+/** Line prefix carrying the container's own exit code. */
+export const SWE_EXIT_MARK = 'SWE-EXIT ';
+
+/**
+ * Both runs, one after the other on the host, then the parser: the log with the changes shown.
+ * A pure string builder (no process spawned here) so it can be tested without a remote host.
+ * `parserPath` is a fixed, internal path (never from the diff or the instance), so it is left
+ * unquoted: quoting it would stop its leading `~` from expanding to the host's home folder.
+ */
+export function remoteCommand(
+  instanceId: string,
+  repo: string,
+  command: string,
+  hasChanges: boolean,
+  parserPath: string,
+): string {
+  const docker = (script: string, stdin: string) =>
+    `timeout ${SWE_TEST_TIMEOUT_S} docker run --rm -i ${shellQuote(imageOf(instanceId))} bash -lc ${shellQuote(script)} ${stdin}`;
+  return [
+    'b=$(mktemp); m=$(mktemp)',
+    `${docker(containerScript(command, false), '< /dev/null')} > $b 2>&1`,
+    `${docker(containerScript(command, hasChanges), '')} > $m 2>&1; code=$?`,
+    'cat $m',
+    `echo "${SWE_EXIT_MARK}$code"`,
+    `~/swebench4-venv/bin/python ${parserPath} ${shellQuote(repo)} $b $m`,
+    'rm -f $b $m',
+  ].join('; ');
+}
+
+/** The last line a mark prefixes, its text after the mark; undefined when the mark never appears. */
+export function lastMarked(output: string, mark: string): string | undefined {
+  return output
+    .split('\n')
+    .findLast((l) => l.startsWith(mark))
+    ?.slice(mark.length);
 }
 
 /** Per test, its status in one run, as the official log parsers name it (PASSED, FAILED…). */
@@ -148,9 +193,21 @@ export const REFERENCES: readonly Reference[] = [
     percent: 96,
     source: 'reported by Anthropic (BenchLM, Dec 2026)',
   },
-  { system: 'Claude Fable 5', percent: 95, source: 'reported by Anthropic (BenchLM, Dec 2026)' },
-  { system: 'Claude Opus 5.5', percent: 89.9, source: 'reported (InferenceRate, Oct 2026)' },
-  { system: 'Best independent run', percent: 83.5, source: 'Claude Opus 4.7, Epoch AI (Apr 2026)' },
+  {
+    system: 'Claude Fable 5',
+    percent: 95,
+    source: 'reported by Anthropic (BenchLM, Dec 2026)',
+  },
+  {
+    system: 'Claude Opus 5.5',
+    percent: 89.9,
+    source: 'reported (InferenceRate, Oct 2026)',
+  },
+  {
+    system: 'Best independent run',
+    percent: 83.5,
+    source: 'Claude Opus 4.7, Epoch AI (Apr 2026)',
+  },
 ];
 
 export interface SweResult {

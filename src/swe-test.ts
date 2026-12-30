@@ -10,20 +10,19 @@
  */
 import { spawnSync } from 'node:child_process';
 import {
-  containerScript,
-  imageOf,
   judgeTestRuns,
+  lastMarked,
+  remoteCommand,
+  SWE_EXIT_MARK,
+  SWE_STATUS_MARK,
   testCommandFor,
   testFilesIn,
   type TestStatuses,
 } from './core/swebench.js';
 import { workspaceDiff } from './runtime/swebench-workspace.js';
 
-const TIMEOUT_S = 900;
 const HOST = process.env.SYMPHONY_SWE_HOST?.trim() || 'tenstorrent';
 const PARSER = '~/swebench/parse_log.py';
-const STATUS_MARK = 'SWE-STATUS ';
-const EXIT_MARK = 'SWE-EXIT ';
 
 /** Reads two logs with the repository's official parser; prints both status maps as JSON. */
 const PARSE_LOG = `import json, sys
@@ -35,38 +34,15 @@ def statuses(path):
         return parse(open(path, errors="replace").read(), None)
     except Exception:
         return {}
-print("${STATUS_MARK}" + json.dumps({"base": statuses(base), "mine": statuses(mine)}))
+print("${SWE_STATUS_MARK}" + json.dumps({"base": statuses(base), "mine": statuses(mine)}))
 `;
 
 const ssh = (command: string, input: string) =>
-  spawnSync('ssh', [HOST, command], { input, encoding: 'utf8', maxBuffer: 256 << 20 });
-
-/** Both runs, one after the other on the host, then the parser: the log with the changes shown. */
-function remoteCommand(
-  instanceId: string,
-  repo: string,
-  command: string,
-  hasChanges: boolean,
-): string {
-  const docker = (script: string, stdin: string) =>
-    `timeout ${TIMEOUT_S} docker run --rm -i ${imageOf(instanceId)} bash -lc ${JSON.stringify(script)} ${stdin}`;
-  return [
-    'b=$(mktemp); m=$(mktemp)',
-    `${docker(containerScript(command, false), '< /dev/null')} > $b 2>&1`,
-    `${docker(containerScript(command, hasChanges), '')} > $m 2>&1; code=$?`,
-    'cat $m',
-    `echo "${EXIT_MARK}$code"`,
-    `~/swebench4-venv/bin/python ${PARSER} ${repo} $b $m`,
-    'rm -f $b $m',
-  ].join('; ');
-}
-
-function lastMarked(output: string, mark: string): string | undefined {
-  return output
-    .split('\n')
-    .findLast((l) => l.startsWith(mark))
-    ?.slice(mark.length);
-}
+  spawnSync('ssh', [HOST, command], {
+    input,
+    encoding: 'utf8',
+    maxBuffer: 256 << 20,
+  });
 
 const [instanceId, repo] = process.argv.slice(2);
 if (!instanceId || !repo) {
@@ -76,21 +52,21 @@ if (!instanceId || !repo) {
 const diff = workspaceDiff(process.cwd());
 const command = testCommandFor(repo, testFilesIn(diff));
 ssh(`mkdir -p ~/swebench && cat > ${PARSER}`, PARSE_LOG);
-const run = ssh(remoteCommand(instanceId, repo, command, diff.trim().length > 0), diff);
+const run = ssh(remoteCommand(instanceId, repo, command, diff.trim().length > 0, PARSER), diff);
 const output = run.stdout ?? '';
 console.log(`$ ${command}`);
 console.log(
   output
     .split('\n')
-    .filter((l) => !l.startsWith(STATUS_MARK) && !l.startsWith(EXIT_MARK))
+    .filter((l) => !l.startsWith(SWE_STATUS_MARK) && !l.startsWith(SWE_EXIT_MARK))
     .join('\n'),
 );
-const statuses = JSON.parse(lastMarked(output, STATUS_MARK) ?? '{}') as {
+const statuses = JSON.parse(lastMarked(output, SWE_STATUS_MARK) ?? '{}') as {
   base?: TestStatuses;
   mine?: TestStatuses;
 };
 const judged = judgeTestRuns(statuses.base ?? {}, statuses.mine ?? {});
-const exitCode = Number(lastMarked(output, EXIT_MARK) ?? run.status ?? 1);
+const exitCode = Number(lastMarked(output, SWE_EXIT_MARK) ?? run.status ?? 1);
 if (judged.ran === 0) process.exit(exitCode);
 if (judged.preexisting.length > 0)
   console.log(
