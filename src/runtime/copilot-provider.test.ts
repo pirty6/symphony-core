@@ -1,3 +1,4 @@
+import type { ModelProfile } from '../core/model-profiles.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1075,6 +1076,151 @@ describe('CopilotProvider', () => {
         ['rejected'],
         ['recorded'],
       ]);
+    });
+  });
+
+  describe('model profiles', () => {
+    const verdict = { outcome: 'applied', confidence: 1, shouldTerminate: false, reason: 'r' };
+    const good = { updates: { word: 'cat' }, verdict };
+    /**
+     * A local model's session: the call that submits, then the closing call the SDK makes after
+     * the tool result, and only then the end of the turn (seen with Qwen3-32B over vLLM).
+     */
+    const playLocalShaped = async (opts: { modelProfile?: string; endOnSubmit: boolean }) => {
+      const { client, sessions } = fakeClient(async (cfg, emit, s) => {
+        await callTool(cfg, 'submit_result', good);
+        emit('assistant.usage', { inputTokens: 100, outputTokens: 50, duration: 900 });
+        if (s.aborted) {
+          emit('session.error', { message: 'aborted' });
+          return;
+        }
+        emit('assistant.usage', { inputTokens: 120, outputTokens: 40, duration: 58_000 });
+        emit('assistant.turn_end');
+        emit('assistant.message', { content: 'The function is already optimal.' });
+        emit('session.idle');
+      });
+      const res = await new CopilotProvider({ clientFactory: () => client, ...opts }).runAgent({
+        pause,
+        state: {},
+        visit: 0,
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      });
+      return { res, session: sessions[0]! };
+    };
+
+    // The Tenstorrent trial: after "Result recorded", Qwen spent 58 s on a closing call.
+    it('ends a qwen3 step right after the call that made its result', async () => {
+      const { res } = await playLocalShaped({ modelProfile: 'qwen3', endOnSubmit: true });
+      expect(res.transcript.calls).toHaveLength(1);
+    });
+
+    it('leaves the closing call to models whose profile does not end at the result', async () => {
+      const { res } = await playLocalShaped({ endOnSubmit: true });
+      expect(res.transcript.calls).toHaveLength(2);
+    });
+
+    it('adds the profile notes to the step prompt', async () => {
+      const { session } = await playLocalShaped({ modelProfile: 'qwen3', endOnSubmit: true });
+      expect(session.sent[0]).toMatch(/## For this model\n- Act only through real tool calls/);
+    });
+
+    /** One step played with `profile` named outright: what was sent, and what came back. */
+    const playWith = async (own: ModelProfile, step: AgentPause = pause) => {
+      const events: string[] = [];
+      const { client, sessions } = fakeClient(async (cfg, emit) => {
+        await callTool(cfg, 'submit_result', good);
+        emit('session.idle');
+      });
+      const res = await new CopilotProvider({
+        clientFactory: () => client,
+        profiles: [own],
+        modelProfile: own.name,
+      }).runAgent({
+        pause: step,
+        state: {},
+        visit: 0,
+        signal: new AbortController().signal,
+        onEvent: (e) => e.type === 'info' && events.push(e.text),
+      });
+      return { res, sent: sessions[0]!.sent[0]!, events };
+    };
+    const briefProfile: ModelProfile = {
+      name: 'brief',
+      description: 'b',
+      prompt: { directive: 'brief' },
+      session: {},
+    };
+
+    it('sends the step brief to a model whose profile asks for brief directives', async () => {
+      const { sent } = await playWith(briefProfile, {
+        ...pause,
+        directive: 'Pick a word, carefully.',
+        brief: 'Pick one.',
+      });
+      expect([sent.includes('Pick one.'), sent.includes('Pick a word, carefully.')]).toEqual([
+        true,
+        false,
+      ]);
+    });
+
+    it('sends the full directive when the step has no brief', async () => {
+      const { sent } = await playWith(briefProfile, {
+        ...pause,
+        directive: 'Pick a word, carefully.',
+      });
+      expect(sent).toContain('Pick a word, carefully.');
+    });
+
+    it('reports a prompt over the model budget, and sends it whole', async () => {
+      const tight: ModelProfile = {
+        name: 'tight',
+        description: 't',
+        prompt: { maxChars: 300 },
+        session: {},
+      };
+      const { events, sent } = await playWith(tight);
+      expect(events).toContain(
+        `pick: prompt of ${sent.length} characters, over tight's 300: the step has no brief`,
+      );
+    });
+
+    it('records in the transcript the profile the step was delivered with', async () => {
+      const { res } = await playWith(briefProfile);
+      expect(res.transcript.profile).toBe('brief');
+    });
+
+    it('records the commit a profile loaded from data was read at', async () => {
+      const { res } = await playWith({
+        ...briefProfile,
+        source: 'symphony-model-profiles@abc1234',
+      });
+      expect(res.transcript.profileSource).toBe('symphony-model-profiles@abc1234');
+    });
+
+    it('sends the step alone for a profile without the SDK preamble', async () => {
+      const own: ModelProfile = {
+        name: 'terse',
+        description: 't',
+        prompt: { system: 'symphony-only' },
+        session: {},
+      };
+      const { client, sessions } = fakeClient(async (cfg, emit) => {
+        await callTool(cfg, 'submit_result', good);
+        emit('session.idle');
+      });
+      await new CopilotProvider({
+        clientFactory: () => client,
+        profiles: [own],
+        modelProfile: 'terse',
+      }).runAgent({
+        pause,
+        state: {},
+        visit: 0,
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      });
+      expect(sessions[0]!.cfg.systemMessage).toMatchObject({ mode: 'replace' });
     });
   });
 

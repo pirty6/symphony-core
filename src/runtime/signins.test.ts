@@ -3,7 +3,13 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { envForRun, fromThisComputer, signInFreeEnv, signInsOff } from './signins.js';
+import {
+  envForRun,
+  fromThisComputer,
+  isCredentialVar,
+  signInFreeEnv,
+  signInsOff,
+} from './signins.js';
 
 const has = (cmd: string) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0;
 
@@ -13,6 +19,24 @@ describe('sign-ins off: nothing a step runs acts as the host', () => {
     expect(signInsOff({ SYMPHONY_SIGNINS: 'off' })).toBe(true);
     expect(signInsOff({ SYMPHONY_SIGNINS: '0' })).toBe(true);
     expect(signInsOff({ SYMPHONY_SIGNINS: 'on' })).toBe(false);
+  });
+
+  it('counts a credential name whatever its case', () => {
+    expect(isCredentialVar('Gh_Token')).toBe(true);
+  });
+
+  it('does not count PATH as a credential', () => {
+    expect(isCredentialVar('PATH')).toBe(false);
+  });
+
+  it('drops the codespace token and askpass helpers', () => {
+    const env = signInFreeEnv(
+      { GITHUB_CODESPACE_TOKEN: 'x', SUDO_ASKPASS: '/a', GIT_ASKPASS: '/b' },
+      '/tmp/empty',
+    );
+    expect(env).not.toHaveProperty('GITHUB_CODESPACE_TOKEN');
+    expect(env).not.toHaveProperty('SUDO_ASKPASS');
+    expect(env.GIT_ASKPASS).toBe('');
   });
 
   it('drops credential variables and keeps the rest', () => {

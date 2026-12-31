@@ -47,6 +47,15 @@ const messages = (p: Pattern) =>
     .join('\n');
 
 describe('validatePattern', () => {
+  it('refuses an empty brief: a model sent it would get no instructions', () => {
+    const nodes = base.nodes.map((n) =>
+      n.id === 'gather' ? { ...n, brief: ' ' } : n,
+    ) as ScoreNode[];
+    expect(messages(withNodes(nodes))).toContain(
+      'a brief must say what the step does, or be left out',
+    );
+  });
+
   it('accepts a valid looping pattern', () => {
     expect(validatePattern(base)).toEqual({ errors: [], warnings: [] });
   });

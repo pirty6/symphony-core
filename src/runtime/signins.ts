@@ -11,20 +11,29 @@ import { join } from 'node:path';
 type Env = Readonly<Record<string, string | undefined>>;
 
 /** Variables that carry a credential, or point at where one is kept. */
-const CREDENTIAL_VARS = [
+export const CREDENTIAL_VARS: readonly string[] = [
   'COPILOT_GITHUB_TOKEN',
   'GH_TOKEN',
   'GITHUB_TOKEN',
   'GH_ENTERPRISE_TOKEN',
   'GITHUB_ENTERPRISE_TOKEN',
+  'GITHUB_CODESPACE_TOKEN',
   'TOKEN',
   'SSH_AUTH_SOCK',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+  'SUDO_ASKPASS',
   'AZURE_CLIENT_SECRET',
   'AZURE_CLIENT_CERTIFICATE_PATH',
   'AZURE_FEDERATED_TOKEN_FILE',
   'AZURE_DEVOPS_EXT_PAT',
   'SYSTEM_ACCESSTOKEN',
-] as const;
+];
+
+/** Environment names are case-insensitive on Windows, so `gh_token` is `GH_TOKEN` there. */
+export function isCredentialVar(name: string): boolean {
+  return CREDENTIAL_VARS.includes(name.toUpperCase());
+}
 
 export function signInsOff(env: Env): boolean {
   const v = env.SYMPHONY_SIGNINS?.trim();
@@ -58,8 +67,7 @@ function emptyConfigDir(): string {
 /** The environment without any credential the host has, for processes AI steps may drive. */
 export function signInFreeEnv(env: Env, dir: string = emptyConfigDir()): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env))
-    if (v !== undefined && !(CREDENTIAL_VARS as readonly string[]).includes(k)) out[k] = v;
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && !isCredentialVar(k)) out[k] = v;
   // Git settings from the environment come after every config file: no credential helper (the
   // keychain), no prompt, and SSH with no key or agent.
   const base = Number(out.GIT_CONFIG_COUNT ?? 0) || 0;
